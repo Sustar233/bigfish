@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
-import sys
 import time
 
 ROOT = Path('/home/ubuntu/server-maintenance/recovery')
@@ -70,6 +69,8 @@ class State:
     def pending(self):
         with self.db() as db:
             episode = self.get(db, 'episode', 0)
+            if self.get(db, 'online') is not True:
+                return episode, []
             rows = db.execute("SELECT topic FROM tasks WHERE episode=? AND status!='done' AND retry_at<=? ORDER BY rowid", (episode, time.time())).fetchall()
         return episode, [row[0] for row in rows]
 
@@ -126,16 +127,17 @@ def work(state=None, runner=execute):
                 state.put(db, 'lease_until', 0)
 
 
-def heartbeat(online):
-    state = State()
+def heartbeat(online, root=ROOT):
+    state = State(root)
     if state.heartbeat(online):
         try:
-            subprocess.Popen([sys.executable,str(Path(__file__).resolve()),'--worker'],
-                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+            # The systemd path starts a worker with its own lifetime and permissions.
+            (state.path.parent / 'wake').touch(mode=0o600)
             return True
-        except Exception:
+        except OSError:
             with state.db() as db:
                 state.put(db,'lease_until',0)
+            raise
     return False
 
 

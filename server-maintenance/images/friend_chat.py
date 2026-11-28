@@ -189,19 +189,35 @@ def start(service, api):
 
     def listen(bot,events):
         _,cfg,port=api.ACCOUNTS[bot]
+        delay = 5
+        next_report = 0
+        disconnects = 0
         while True:
+            started = time.monotonic()
+            reason = 'stream_closed'
             try:
                 service.ready(bot)
                 token=json.loads(Path(cfg).read_text())['onebot_token']
                 req=urllib.request.Request(f'http://127.0.0.1:{port}/_events',headers={'Authorization':'Bearer '+token})
-                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=90) as res:
-                    api.log('friend_stream_connected',account=api.ACCOUNTS[bot][0])
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=300) as res:
                     for line in res:
                         if line.startswith(b'data:'):
                             event=json.loads(line[5:])
                             if sender(event,bot,blocked[bot]): events.put(event)
-            except Exception:
-                time.sleep(5)
+            except Exception as exc:
+                reason = type(exc).__name__
+            now = time.monotonic()
+            disconnects += 1
+            if now >= next_report:
+                api.log('friend_stream_reconnect', account=api.ACCOUNTS[bot][0],
+                        disconnects=disconnects, last_reason=reason)
+                next_report = now + 900
+                disconnects = 0
+            if now - started >= 60:
+                delay = 5
+            time.sleep(delay)
+            if now - started < 60:
+                delay = min(delay * 2, 120)
     for bot in api.ACCOUNTS:
         events=queue.Queue(maxsize=128)
         for target in (worker,listen):

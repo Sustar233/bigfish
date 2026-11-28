@@ -76,13 +76,10 @@
     },
     {
       "id": "proxy",
-      "name": "选择性出站代理与计费备线",
+      "name": "选择性出站代理",
       "root": "/home/ubuntu/.config/codex-proxy",
       "units": [
-        "codex-proxy.service",
-        "original-proxy-probe.service",
-        "network-route-guard.service",
-        "network-route-guard.timer"
+        "codex-proxy.service"
       ],
       "config": "/home/ubuntu/.config/codex-proxy/config.json",
       "docs": "network/README.md",

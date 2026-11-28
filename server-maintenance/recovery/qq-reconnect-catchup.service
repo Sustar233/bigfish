@@ -1,0 +1,18 @@
+[Unit]
+Description=Process pending QQ reconnect delivery checks
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/qq-codex/bridge
+ExecStart=/usr/bin/python3 -B /home/ubuntu/qq-codex/bridge/reconnect_push.py --worker
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/server-maintenance/recovery/.private /home/ubuntu/server-maintenance/weather/.private /home/ubuntu/server-maintenance/news/.private /home/ubuntu/gold-watch/.private
+TimeoutStartSec=5min
+MemoryMax=256M

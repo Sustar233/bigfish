@@ -111,6 +111,7 @@ def main():
     try:
         client = Client()
         result = prepare(client, wait=args.wait) if args.mode == 'prepare' else verify(client, args.wait)
+        result['expected_qq'] = str(client.config['bot_qq'])
     except Exception as exc:
         result = {'status': 'unavailable', 'error_type': type(exc).__name__}
     if result.get('status') == 'online' and result.get('expected_account') is True:

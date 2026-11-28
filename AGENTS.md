@@ -23,3 +23,7 @@ pwsh -NoProfile -File ./server-maintenance/smallc-login.ps1
 ## 服务器项目副本
 
 在服务器路径 `/home/ubuntu/qq-owner-ops/workspace/bigfish` 中，处理本人私聊明确委托的养殖基地项目修改时，在此仓库内修改并运行相关检查。完成后检查差异，只提交本次任务修改的源码、测试、文档或配置模板，向本人报告提交短号和验证结果。凭据、聊天档案和运行数据保存在各服务的私有目录。部署到正在运行的服务属于单独操作，按本人当次委托范围执行。
+
+## 当前小c账号
+
+小c当前应登录 QQ 1000000002。登录和身份校验以服务器 /home/ubuntu/qq-codex/bridge/.private/config.json 的 bot_qq 为准；二维码提示读取同一配置，不硬编码旧号。仓库中的账号示例继续使用脱敏占位值，凭据和历史聊天不随账号同步修改。

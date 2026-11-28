@@ -58,5 +58,16 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(app.execute('weather'),{'status':'disabled'})
             run.assert_not_called()
 
+    def test_heartbeat_signals_systemd_once_and_offline_worker_leaves_tasks_pending(self):
+        root = Path(self.tmp.name)
+        self.assertTrue(app.heartbeat(True, root))
+        self.assertTrue((root / '.private/wake').is_file())
+        self.assertFalse(app.heartbeat(True, root))
+        app.heartbeat(False, root)
+        runner = Mock()
+        app.work(self.state, runner)
+        runner.assert_not_called()
+        self.assertTrue(app.heartbeat(True, root))
+
 
 if __name__=='__main__':unittest.main()

@@ -54,6 +54,38 @@ class GoldTests(unittest.TestCase):
         self.assertFalse(g.fresh_quote(q, now))
         self.assertTrue(g.fresh_quote(q, now.replace(hour=21)))
 
+    def test_fetch_reports_failures_by_source_without_response_bodies(self):
+        direct = g.urllib.error.HTTPError(g.SOURCE, 403, 'private detail', None, None)
+        timeout = g.urllib.error.URLError(TimeoutError())
+        opener = Mock()
+        opener.open.side_effect = [direct, timeout, OSError()]
+        with patch.object(g.urllib.request, 'build_opener', return_value=opener):
+            with self.assertRaises(g.QuoteUnavailable) as caught:
+                g.fetch_quote()
+        self.assertEqual([x['result'] for x in caught.exception.attempts],
+                         ['http_403', 'timeout', 'connection'])
+
+    def test_stale_direct_quote_does_not_prevent_trying_primary_proxy(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.geturl.return_value = g.SOURCE
+        response.read.return_value = HTML.encode()
+        opener = Mock()
+        opener.open.return_value = response
+        with patch.object(g.urllib.request, 'build_opener', return_value=opener), \
+                patch.object(g, 'fresh_quote', side_effect=[False, True]):
+            self.assertEqual(g.fetch_quote()['transport'], 'existing_proxy')
+        self.assertEqual(opener.open.call_count, 2)
+
+    def test_official_zero_and_placeholders_are_unpublished_quotes(self):
+        for placeholder in ('0', '0.00', '--', '—', ''):
+            with self.subTest(placeholder=placeholder), self.assertRaises(g.QuoteNotPublished):
+                g.parse_quote(HTML.replace('828.5', placeholder))
+        with self.assertRaises(ValueError) as bad:
+            g.parse_quote(HTML.replace('828.5', '10001'))
+        self.assertNotIsInstance(bad.exception, g.QuoteNotPublished)
+
     def test_persistent_same_side_only_once_and_rearm_after_inside(self):
         first = self.state.observe(quote(809), CONFIG)
         self.assertIsNotNone(first)

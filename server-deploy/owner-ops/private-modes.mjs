@@ -1,5 +1,5 @@
 import {readFile as readOffer, unlink as clearOffer} from 'node:fs/promises';
-import {goldReply} from './gold-controls.mjs';
+import {goldReply, parseGold} from './gold-controls.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 const exec = promisify(execFile);
@@ -30,12 +30,41 @@ const taskWords = /服务器|codex|harness|服务状态|部署|进程|日志|磁
 const instruction = /^(?:\/codex\b|\/harness\b|(?:请|帮我|麻烦你?)?(?:用|让|调用|委托|运行|检查|查看|查|看看|部署|重启|排查|修改|修复|执行|把|把握|在|给|清理|更新|列出|分析|读取|测试|打开|停止|启动|编写))/iu;
 const explicitTask = /^(?:执行任务|服务器任务|执行指令)[：:\s]+(.+)/su;
 const management = /^(?:帮我|请)?(查询|查看|取消)(?:(?:一下)?(?:上个|上一个|该|这个|最近的)?任务(?:状态|结果|进度)?)?\s*([a-f\d-]{36})?[。！!\s]*$/iu;
+const sequence = /(?:[；;\n]+|[，,。]?\s*(?:然后|接着|顺便|同时|并且|另外)|[，,。]\s*再|(?<=模式)再(?=重连|重登))\s*/u;
+const dailyRequest = /提醒我|帮我.{0,4}提醒|(?:查看|取消|修改).{0,5}提醒|(?:今天|明天).{0,8}(?:天气|带伞)|(?:今天|今日).{0,6}(?:新闻|精读)/u;
+
+function openingMode(text) {
+    return text.match(enter) || (/^root[。！!\s]*$/iu.test(text) && [text]);
+}
+
+function loginTextFor(text) {
+    const check = /(?:查查|查一下|检查|看看|瞅瞅|瞧瞧|确认一下)\s*(?:一下)?\s*小\s*c(?:的)?(?:状态|情况|还在不在)?[。？！!?]*$/iu.test(text)
+        && !/别|不|如果|比如|[“「]/u.test(text.replace('在不在',''));
+    return check ? '检查小c登录' : text;
+}
+
+function serverWork(text) {
+    const request = text.replace(/^(?:(?:大肥鱼|肥鱼|能不能|可以|能否|可否|麻烦|请|帮忙|帮我|你|顺便)[，,\s]*)+/u,'');
+    return explicitTask.test(text) || (instruction.test(request) && taskWords.test(text)) ||
+        (taskWords.test(request) && /(?:帮我|麻烦|能不能|能否).{0,10}(?:查|看|跑|改|修|测)|(?:状态|日志|进度|结果)(?:怎么样|如何|呢)[？?。]*$/u.test(text)) ||
+        /^(?:codex|harness)\s*[：:,，]\s*\S/iu.test(text);
+}
 
 // One instance per live adapter. A process restart always starts in chat mode.
-export function createPrivateRouter({ broker, loginIntent, login, consumeOffer = consumeLoginOffer, news = newsReply, now = Date.now }) {
+export function createPrivateRouter({ broker, loginIntent, login, imageIntent = () => false, image = async () => null,
+    consumeOffer = consumeLoginOffer, news = newsReply, now = Date.now }) {
     let expires = 0;
     let lastJob;
     let preferenceUntil = 0;
+    function isCommand(text) {
+        const opening = openingMode(text);
+        const pref = preference(text);
+        return Boolean((opening && !opening[1]) || leave.test(text) ||
+            ['prepare', 'verify'].includes(loginIntent(loginTextFor(text))) ||
+            imageIntent(text) || parseGold(text) || (pref && pref[0] !== 'ask') ||
+            serverWork(text) || management.test(text));
+    }
+
     return async function route(event, ctx) {
         if (event.kind !== 'private' || String(event.userId) !== owner) return false;
         const reply = async text => { await ctx.sendToChat(event.chatId, text); return true; };
@@ -49,11 +78,38 @@ export function createPrivateRouter({ broker, loginIntent, login, consumeOffer =
         }
         const directAnswer = plain || (event.replyId != null && event.forwardId == null &&
             !event.media?.length && event.segments?.every(s=>['reply','text'].includes(s.type)));
-        if (directAnswer && await consumeOffer(raw)) {
+        if (!event.commandPart && directAnswer && await consumeOffer(raw)) {
             if (agreesToLogin(raw)) return await login({...event,text:'重登小c'},ctx);
             if (/^(?:不用|不要|先不|不了|取消|算了)/u.test(raw)) return reply('好，这次先不重登。');
         }
-        const opening = plain && (raw.match(enter) || (/^root[。！!\s]*$/iu.test(raw) && [raw]));
+        if (plain && !event.commandPart && !explicitTask.test(raw) && !/["“”「」『』]/u.test(raw)) {
+            const parts = raw.split(sequence).map(part => part.trim());
+            const last = parts.at(-1);
+            const defer = parts.length > 1 && !isCommand(last) &&
+                (dailyRequest.test(last) || /^(?:帮我|请你?)(?:解释|总结|翻译|回答)/u.test(last));
+            const commands = defer ? parts.slice(0, -1) : parts;
+            if (parts.length > 1 && commands.every(part => part && isCommand(part))) {
+                for (const [index, text] of commands.entries()) {
+                    const part = {...event, text, commandPart: index + 1, media: [],
+                        segments: [{type: 'text', data: {text}}]};
+                    try {
+                        if (await route(part, ctx)) continue;
+                    } catch {
+                        // Still process later commands when an earlier handler fails.
+                    }
+                    await reply(`第 ${index + 1} 个指令没能确认处理结果。`);
+                }
+                if (defer) {
+                    event.text = last;
+                    if (event.voiceTranscript) event.voiceTranscript = last;
+                    event.segments = [{type: 'text', data: {text: last}}];
+                    if (dailyRequest.test(last)) event.skipHeartMemory = true;
+                    return false;
+                }
+                return true;
+            }
+        }
+        const opening = plain && openingMode(raw);
         const wasAskingPreference=now()<preferenceUntil;
         preferenceUntil=0;
         if (plain && leave.test(raw)) {
@@ -68,6 +124,10 @@ export function createPrivateRouter({ broker, loginIntent, login, consumeOffer =
             return false;
         }
         const text = opening ? (opening[1] || '').trim() : raw;
+        if (imageIntent(text)) {
+            const result = await image({...event, text, media: [], segments: [{type: 'text', data: {text}}]}, ctx);
+            if (result !== null) return reply(result);
+        }
         if (/^(?:大肥鱼[，, ]*)?你(?:现在|都|平时)?(?:能做什么|能做哪些事|会做什么|能干什么)[呢呀啊？?。]*$/u.test(text))
             return reply('平时可以直接让我调新闻偏好、看小c在不在线、拿扫码登录码、设提醒或查今日天气和精读。'+capabilities);
         if (opening && !text) return reply('已进入工作模式。'+capabilities);
@@ -85,14 +145,10 @@ export function createPrivateRouter({ broker, loginIntent, login, consumeOffer =
         if (gold !== null) return reply(gold);
         const command = text.match(explicitTask);
         const manage = text.match(management);
-        const checkSmallc = /(?:查查|查一下|检查|看看|瞅瞅|瞧瞧|确认一下)\s*(?:一下)?\s*小\s*c(?:的)?(?:状态|情况|还在不在)?[。？！!?]*$/iu.test(text) && !/别|不|如果|比如|[“「]/u.test(text.replace('在不在',''));
-        const loginText = checkSmallc ? '检查小c登录' : text;
+        const loginText = loginTextFor(text);
         if (loginIntent(loginText) && await login({...event, text:loginText}, ctx)) return true;
-        if (/提醒我|帮我.{0,4}提醒|(?:查看|取消|修改).{0,5}提醒|(?:今天|明天).{0,8}(?:天气|带伞)|(?:今天|今日).{0,6}(?:新闻|精读)/u.test(text)) event.skipHeartMemory=true;
-        const request = text.replace(/^(?:(?:大肥鱼|肥鱼|能不能|可以|能否|可否|麻烦|请|帮忙|帮我|你|顺便)[，,\s]*)+/u,'');
-        const work = command || (instruction.test(request) && taskWords.test(text)) ||
-            (taskWords.test(request) && /(?:帮我|麻烦|能不能|能否).{0,10}(?:查|看|跑|改|修|测)|(?:状态|日志|进度|结果)(?:怎么样|如何|呢)[？?。]*$/u.test(text)) ||
-            /^(?:codex|harness)\s*[：:,，]\s*\S/iu.test(text);
+        if (dailyRequest.test(text)) event.skipHeartMemory=true;
+        const work = serverWork(text);
         if (!active && (work || (manage && /任务|[a-f\d-]{36}/iu.test(text)))) {
             return reply('请先说「进入root模式」，再交代服务器任务。');
         }
@@ -104,8 +160,14 @@ export function createPrivateRouter({ broker, loginIntent, login, consumeOffer =
             }
             return reply('请用「执行任务：具体内容」说明这次要做的操作。');
         }
-        if (!opening && !work && !manage) {
-            expires = 0;
+        if (!work && !manage) {
+            if (opening) {
+                await reply('已进入工作模式。');
+                event.text = text;
+                event.segments = [{type: 'text', data: {text}}];
+            } else {
+                expires = 0;
+            }
             return false;
         }
         expires = now() + idleLimit;
@@ -117,7 +179,9 @@ export function createPrivateRouter({ broker, loginIntent, login, consumeOffer =
             args = {action: manage[1] === '取消' ? 'cancel' : 'status', task_id: id};
         } else {
             if (!event.messageId) return reply('这条消息缺少 QQ 消息编号，请重新发送任务。');
-            args = {action: 'run', task: command?.[1] || text, request_key: 'root-mode-' + event.messageId};
+            const key = 'root-mode-' + event.messageId;
+            args = {action: 'run', task: command?.[1] || text,
+                request_key: event.commandPart ? key + '-' + event.commandPart : key};
         }
         let job;
         try {

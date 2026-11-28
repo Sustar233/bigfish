@@ -29,6 +29,7 @@ export function loginIntent(input,{recent=lastRefresh>0 && Date.now()-lastRefres
  const offline=/掉线|掉了|掉没掉|断线|断开|不在线|离线|登不上|没回复|没回我|不理我|没反应/.test(text);
  if(named&&offline)return /弄一下|处理|修一下|修复|重新|恢复一下|弄回来/.test(text)?'prepare':'verify';
  if(named&&/在不在线|在线[吗么没]|还在线|上线了吗|回来了吗|连上了吗|恢复了吗|登录状态|检查.{0,4}登录|确认.{0,4}登录/.test(text))return 'verify';
+ if(/^(?:现在|刚才)?小c(?:现在)?(?:正常|好|恢复)(?:了)?(?:吗|么|没)(?:现在)?[？?。！!]*$/.test(text))return 'verify';
  if(named&&/登录|扫码/.test(text)&&/帮|请|麻烦|能不能|可以|想|要/.test(text))return 'prepare';
  if(recent&&/^(?:我)?(?:好了|好啦|弄好了|确认了|搞定了)[。！!]*$/.test(text))return 'verify';
  return null;
@@ -74,7 +75,7 @@ export async function handleSmallcLogin(inbound,selfId,call,deps={}){
    const png=Buffer.from(encoded,'base64');
    if(png.length<8||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||!(result.age_seconds>=0&&result.age_seconds<=20))throw Error('invalid_qr');
    lastRefresh=now;
-   await send([{type:'text',data:{text:'小c的新登录码来了。用小c账号1000000002的手机QQ扫码并确认，扫好跟我说一声，我再核对。'}},{type:'image',data:{file:'base64://'+encoded}}]);
+   await send([{type:'text',data:{text:`小c的新登录码来了。请用${/^\d{5,12}$/.test(String(result.expected_qq??''))?'小c账号'+result.expected_qq:'小c账号'}的手机QQ扫码并确认，扫好跟我说一声，我再核对。`}},{type:'image',data:{file:'base64://'+encoded}}]);
   }else {
    if(result.status==='online' && result.expected_account===true)lastRefresh=0;
    await send([{type:'text',data:{text:loginText(result)}}]);

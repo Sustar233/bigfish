@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent
@@ -51,6 +52,12 @@ class QuoteTable(HTMLParser):
             self.row, self.cell = None, None
 
 
+class QuoteNotPublished(ValueError):
+    def __init__(self, attempts=()):
+        super().__init__('Official Au99.99 latest price is not published')
+        self.attempts = attempts
+
+
 def parse_quote(html, fetched_at=None):
     p = QuoteTable()
     p.feed(html)
@@ -65,10 +72,15 @@ def parse_quote(html, fetched_at=None):
     rows = [r for r in p.rows if r and r[0] == 'Au99.99']
     if len(rows) != 1 or len(rows[0]) <= index:
         raise ValueError('Expected exactly one Au99.99 row')
+    value = rows[0][index].replace(',', '')
+    if value in ('', '-', '--', '—'):
+        raise QuoteNotPublished()
     try:
-        price = Decimal(rows[0][index].replace(',', ''))
+        price = Decimal(value)
     except InvalidOperation:
         raise ValueError('Invalid quote number') from None
+    if price.is_finite() and price.is_zero():
+        raise QuoteNotPublished()
     if not price.is_finite() or not Decimal('50') <= price <= Decimal('10000'):
         raise ValueError('Missing, zero or implausible quote')
     return {'symbol': 'Au99.99', 'price': str(price), 'unit': 'CNY/g',
@@ -83,9 +95,19 @@ def fresh_quote(quote, now=None):
     return day == now.date() or (now.hour >= 20 and day == (now + timedelta(days=1)).date())
 
 
+class QuoteUnavailable(ValueError):
+    def __init__(self, attempts):
+        super().__init__('Official quote unavailable through all configured paths')
+        self.attempts = attempts
+
+
 def fetch_quote():
-    attempts = [(SOURCE, True), (MOBILE_SOURCE, True), (SOURCE, False)]
+    attempts = [(SOURCE, False), (SOURCE, True), (MOBILE_SOURCE, True)]
+    diagnostics = []
+    stale = None
     for url, proxy in attempts:
+        route = 'existing_proxy' if proxy else 'direct'
+        source = 'mobile' if url == MOBILE_SOURCE else 'desktop'
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler(
                 {'https': 'http://127.0.0.1:17891'} if proxy else {}))
@@ -99,11 +121,36 @@ def fetch_quote():
                 if len(body) > 2_000_000:
                     raise ValueError('Quote response oversized')
                 quote = parse_quote(body.decode('utf-8'))
-                quote['transport'] = 'existing_proxy' if proxy else 'direct'
-                return quote
-        except (OSError, ValueError, UnicodeError):
-            continue
-    raise ValueError('Official quote unavailable through all configured paths')
+                quote['transport'] = route
+                if fresh_quote(quote):
+                    return quote
+                if stale is None or quote['trade_date'] > stale['trade_date']:
+                    stale = quote
+                reason = 'stale_quote'
+        except urllib.error.HTTPError as exc:
+            reason = f'http_{exc.code}'
+        except urllib.error.URLError as exc:
+            reason = 'timeout' if isinstance(exc.reason, TimeoutError) else 'connection'
+        except TimeoutError:
+            reason = 'timeout'
+        except UnicodeError:
+            reason = 'encoding'
+        except QuoteNotPublished:
+            reason = 'not_published'
+        except ValueError as exc:
+            reason = {'Unexpected source redirect': 'unexpected_redirect',
+                      'Quote response oversized': 'oversized',
+                      'Official delayed-quote date missing': 'missing_trade_date',
+                      'Quote table headings changed': 'changed_table',
+                      'Expected exactly one Au99.99 row': 'missing_instrument'}.get(str(exc), 'invalid_quote')
+        except OSError:
+            reason = 'connection'
+        diagnostics.append({'source': source, 'route': route, 'result': reason})
+    if stale is not None:
+        return stale
+    if any(item['result'] == 'not_published' for item in diagnostics):
+        raise QuoteNotPublished(diagnostics)
+    raise QuoteUnavailable(diagnostics)
 
 
 def zone_for(price, lower, upper):
@@ -263,7 +310,11 @@ def main():
     private.mkdir(mode=0o700, exist_ok=True)
     if args.dry_run:
         config = load_config()
-        q = fetch_quote()
+        try:
+            q = fetch_quote()
+        except QuoteNotPublished as exc:
+            print(json.dumps({'status': 'quote_not_published', 'attempts': exc.attempts, 'notification_sent': False}))
+            return 0
         print(json.dumps({'quote': q, 'fresh': fresh_quote(q), 'zone': zone_for(q['price'], config['lower'], config['upper']), 'notification_sent': False}, ensure_ascii=False))
         return 0
     with (private/'run.lock').open('a') as lock:
@@ -288,9 +339,16 @@ def main():
                 delivery = deliver(state, event, quote, config) if event else 'not_required'
                 print(json.dumps({'status': 'checked', 'quote': quote, 'zone': state.get('zone'), 'delivery': delivery}, ensure_ascii=False))
                 return 0
+            except QuoteNotPublished as exc:
+                state.error('quote_not_published')
+                print(json.dumps({'status': 'quote_not_published', 'attempts': exc.attempts, 'notification_sent': False}))
+                return 0
             except Exception as exc:
                 state.error(type(exc).__name__)
-                print(json.dumps({'status': 'check_failed', 'error_type': type(exc).__name__, 'notification_sent': False}))
+                result = {'status': 'check_failed', 'error_type': type(exc).__name__, 'notification_sent': False}
+                if isinstance(exc, QuoteUnavailable):
+                    result['attempts'] = exc.attempts
+                print(json.dumps(result))
                 return 1
         finally:
             state.db.close()

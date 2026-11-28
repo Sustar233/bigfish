@@ -1,4 +1,10 @@
-# 选择性代理与计费备线
+# 选择性代理
+
+自 2026-11-24 起，`127.0.0.1:17891` 的受限域名使用新主节点，其他流量继续直连。生产 Xray 配置已移除三个备线出站，`policy.json` 的备线额度设为 0。自动切换定时器 `network-route-guard.timer` 和独立探测服务 `original-proxy-probe.service` 均已停止并取消开机启动。主代理 `codex-proxy.service` 继续开机启动。
+
+换主节点时先在临时本机端口验证连接，再更新生产配置以及私有目录中的 `original-full.json` 和 `original-probe.json`。生产配置应保持原域名分流，其中 `restricted-ai`、`restricted-web`、`restricted-gold` 都指向 `original`。重启主代理后通过 `17891` 核验 HTTPS 和主出站计数。历史备线配置和计量数据存放在服务器私有目录。
+
+## 2026-11-24 前的计费备线方案
 
 服务器入口仍为 `127.0.0.1:17891`，由既有 Xray 内核运行，不开启 TUN 或系统全局代理。订阅只提取必要 VMess 节点，没有导入订阅的全局规则、脚本或自动测速。
 

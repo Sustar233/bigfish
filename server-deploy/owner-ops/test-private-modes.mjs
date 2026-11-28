@@ -78,3 +78,33 @@ test('owner work is consumed before chat and memory, chat resumes on topic chang
     await send('执行任务：检查目录');
     assert.equal(calls.length, 3);
 });
+
+test('processes the mode switch, reconnection and another command in order', async () => {
+    const actions = [];
+    const route = createPrivateRouter({
+        consumeOffer: async () => false,
+        loginIntent: text => text === '重连小c' ? 'prepare' : null,
+        login: async () => { actions.push('reconnect'); return true; },
+        imageIntent: text => text.startsWith('生一张图片'),
+        image: async event => { actions.push([event.commandPart, event.text]); return '已入生图队列'; },
+        broker: async () => assert.fail('unexpected server job')
+    });
+    const send = (text, extra = {}) => route({kind:'private', userId:'1000000001', messageId:'9', text, ...extra},
+        {sendToChat: async (_, reply) => actions.push(reply)});
+    assert.equal(await send('root模式，然后重连小c'), true);
+    assert.match(actions[0], /已进入工作模式/);
+    assert.equal(actions[1], 'reconnect');
+    const drawing = '生一张图片说明城市热岛效应';
+    assert.equal(await send('重连小c，然后' + drawing), true);
+    assert.deepEqual(actions.slice(2), ['reconnect', [2, drawing], '已入生图队列']);
+    assert.equal(await send('重连小c，然后' + drawing, {kind:'group'}), false);
+    assert.equal(actions.length, 5);
+    const drawingWithDetails = drawing + '，并且说它的各种影响和成因。';
+    assert.equal(await send(drawingWithDetails), true);
+    assert.deepEqual(actions.at(-2), [undefined, drawingWithDetails]);
+    const reminder = {kind:'private', userId:'1000000001', messageId:'10', text:'重连小c，然后明天提醒我买菜'};
+    assert.equal(await route(reminder, {sendToChat: async () => {}}), false);
+    assert.equal(actions.at(-1), 'reconnect');
+    assert.equal(reminder.text, '明天提醒我买菜');
+    assert.equal(reminder.skipHeartMemory, true);
+});

@@ -26,8 +26,10 @@ def write(path, data):
 inbound = adapter.read_text()
 inbound = replace_once(inbound, "import {handleSmallcLogin}", """import {createPrivateRouter} from '/home/ubuntu/qq-dsh/codex-integration/private-modes.mjs';
 import {callBroker} from '/home/ubuntu/qq-dsh/codex-integration/owner-tools.mjs';
+import {parseImageCommand} from './codex-image.js';
 const routePrivateMode = createPrivateRouter({
-    broker: callBroker, loginIntent,
+    broker: callBroker, loginIntent, imageIntent: parseImageCommand,
+    image: (msg, ctx) => handleImageInbound(msg, ctx.selfId()),
     login: (msg, ctx) => handleSmallcLogin(msg, ctx.selfId(), (action, data) => ctx.call(action, data))
 });
 import {loginIntent,handleSmallcLogin}""")

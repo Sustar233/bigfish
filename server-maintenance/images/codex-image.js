@@ -33,8 +33,9 @@ export async function handleImageInbound(inbound, selfId, authorize, dispatch = 
     if (inbound.replyId != null && !quoted || !quoted && !parseImageCommand(text, count)) return null;
     const config = authorize ?? JSON.parse(await readFile(ROOT + 'accounts.json', 'utf8'));
     if (inbound.userId !== config.owner || config.accounts[selfId]?.port !== 13101) return null;
-    if (quoted) return dispatch(text, `${inbound.time}/${inbound.messageId}`, selfId, count, inbound.messageId, inbound.replyId);
-    return dispatch(text, `${inbound.time}/${inbound.messageId}`, selfId, count, inbound.messageId);
+    const key = `${inbound.time}/${inbound.messageId}${inbound.commandPart ? '/' + inbound.commandPart : ''}`;
+    if (quoted) return dispatch(text, key, selfId, count, inbound.messageId, inbound.replyId);
+    return dispatch(text, key, selfId, count, inbound.messageId);
 }
 export async function codexImageCommand(text, key, bot, imageCount = 0, messageId = null, quote = null) {
     const parsed = quote != null ? { action:'previous', prompt:text } : parseImageCommand(text, imageCount);
