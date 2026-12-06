@@ -69,7 +69,7 @@ def image_command(text, key, bot=None, image_count=0, message_id=None, quote=Non
     if action == 'edit' and (not image_count or message_id is None):
         return '图没跟过来，把图和要改的地方放同一条消息里发我。'
     if action in ('generate', 'edit') and not 1 <= len(prompt) <= 4000:
-        return '用法：生图：一个可爱的小猪\n每条描述请控制在1–4000字，一次画一张。'
+        return '用法：生图：一个可爱的小猪\n每条描述请控制在1–4000字，可以写“来三张治愈系壁纸”。'
     if image_count > 5:
         return '一次最多5张就好，第一张放要改的图，后面放参考图。'
     try:
@@ -88,6 +88,8 @@ def image_command(text, key, bot=None, image_count=0, message_id=None, quote=Non
             return '这会儿还有几张在画，等会儿再来找我。' if result['error'] == 'busy' else '刚才没接上，过会儿再试一下。'
         if result.get('duplicate'):
             return '这条我接过了，没再画一遍。'
+        if result.get('count', 1) > 1:
+            return f"好，排上了 {result['count']} 张，画好一张发一张。"
         if action == 'edit':
             return '好，改第一张，后面的当参考。' if image_count > 1 else '好，我改改，弄好发你。'
         return '好，我照着参考图画。' if image_count else '好，我画画看。'

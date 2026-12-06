@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
@@ -14,6 +15,51 @@ def event(**updates):
 
 
 class GroupTests(unittest.TestCase):
+    def test_voice_uses_receiving_account_ids_once_and_never_replays(self):
+        with tempfile.TemporaryDirectory() as td:
+            room = g.Room(td, endpoints={'codex': Mock(), 'harness': Mock()})
+            try:
+                voice = {'real_seq': '100', 'time': int(time.time()),
+                         'message': [{'type': 'record', 'data': {'file': 'sample.amr'}}]}
+                room.members_safe = Mock(return_value=True)
+                room.generate = Mock(return_value='听到了。')
+                room.send = Mock()
+                for endpoint in room.endpoints.values():
+                    endpoint.request.return_value = {'online': True}
+                self.assertFalse(room.admit(event(**{**voice, 'time': room.voice_since - 1})))
+                self.assertFalse(room.admit(event(**voice, user_id=1000000003)))
+                self.assertTrue(room.admit(event(**voice, message_seq=11)))
+                self.assertFalse(room.admit(event(**voice, self_id=1000000003, message_id=84, message_seq=19)))
+                key = room.pending[0][0]
+                items, room.pending = room.pending, []
+                with patch.object(g.group_voice, 'transcribe', return_value=('你们听得到吗', 'qq-group-offline-voice')) as stt:
+                    room.process(items)
+                stt.assert_called_once_with(room.endpoints,
+                                            {'codex': (42, 'sample.amr'), 'harness': (84, 'sample.amr')})
+                self.assertEqual(room.send.call_count, 2)
+                self.assertEqual(room.data.db.execute(
+                    'SELECT text,status,source FROM messages WHERE event_key=?', (key,)).fetchone(),
+                    ('你们听得到吗', 'received', 'qq-group-offline-voice'))
+                self.assertFalse(room.admit(event(**voice)))
+            finally:
+                room.close()
+
+    def test_failed_voice_recognition_has_one_notice_and_no_model_call(self):
+        with tempfile.TemporaryDirectory() as td:
+            room = g.Room(td)
+            try:
+                room.members_safe = Mock(return_value=True)
+                room.notice = Mock()
+                room.generate = Mock()
+                self.assertTrue(room.admit(event(time=int(time.time()), real_seq='99',
+                                                 message=[{'type': 'record', 'data': {}}])))
+                with patch.object(g.group_voice, 'transcribe', return_value=('', 'qq-group-voice')):
+                    room.process(room.pending)
+                room.notice.assert_called_once()
+                room.generate.assert_not_called()
+            finally:
+                room.close()
+
     def test_only_owner_in_this_group_can_trigger(self):
         self.assertIsNotNone(g.parse_group(event()))
         for change in ({'user_id':1000000002},{'user_id':1000000003},{'user_id':9},

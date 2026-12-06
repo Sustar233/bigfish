@@ -11,6 +11,7 @@ import threading
 import time
 
 from bridge import Bridge, model_reply, log
+import group_voice
 from qzone_group import handle_group_qzone
 from qq_data import Data, approved_persona, SENSITIVE
 from chat_context import prepare_history, timestamp, wants_archive
@@ -49,13 +50,20 @@ def parse_group(event):
     mentions = sorted({str(s.get('data', {}).get('qq')) for s in segments
                        if isinstance(s, dict) and s.get('type') == 'at'
                        and str(s.get('data', {}).get('qq')) in ACCOUNTS.values()})
-    if not text and not mentions:
+    voice = not text and group_voice.is_voice(segments)
+    if not text and not mentions and not voice:
         return None
     # NapCat's short message IDs can differ by receiving account. Deduplicate
     # the same room event across both feeds without logging its text.
-    identity = json.dumps([GROUP, OWNER, int(event['time']), text, mentions], ensure_ascii=False)
+    identity = [GROUP, OWNER, int(event['time']), text, mentions]
+    if voice:
+        voice_id = group_voice.identity(event)
+        if voice_id is None:
+            return None
+        identity.append(voice_id)
+    identity = json.dumps(identity, ensure_ascii=False)
     key = 'owner/' + hashlib.sha256(identity.encode()).hexdigest()
-    return key, text or '嗯？', mentions, event['time']
+    return key, text if voice else text or '嗯？', mentions, event['time']
 
 
 def participants(text, mentions, turn):
@@ -136,6 +144,7 @@ class Room:
         self.pictures = Pictures()
         self.picture_quotes = {}
         self.pending = []
+        self.voice_since = int(time.time())
         self.last_input = 0
         self.stop = threading.Event()
         self.endpoints = endpoints or {}
@@ -187,6 +196,8 @@ class Room:
         if not parsed:
             return False
         key, text, mentions, occurred = parsed
+        if not text:
+            return self.admit_voice(event, key, mentions, occurred)
         with self.condition:
             if str(event.get('self_id'))==ACCOUNTS['codex']:
                 quote=next((seg.get('data',{}).get('id') for seg in event.get('message',[]) if seg.get('type')=='reply'),None)
@@ -234,6 +245,49 @@ class Room:
             self.condition.notify_all()
         return True
 
+    def admit_voice(self, event, key, mentions, occurred):
+        candidate = group_voice.candidate(event)
+        if candidate is None or occurred < self.voice_since:
+            return False
+        label = next(name for name, account in ACCOUNTS.items() if account == str(event['self_id']))
+        with self.condition:
+            if not self.control.claim(key):
+                for item in self.pending:
+                    if item[0] == key and len(item) == 4:
+                        item[3].setdefault(label, candidate)
+                        break
+                return False
+            if self.control.get('paused') == '1':
+                return True
+            self.data.record(key, 'user', group_voice.VOICE_LABEL, occurred=occurred,
+                             status='pending_transcription', source='qq-group-voice',
+                             payload={'group_id': GROUP, 'sender': OWNER, 'mentions': mentions})
+            self.pending.append((key, '', mentions, {label: candidate}))
+            self.pending = self.pending[-20:]
+            self.last_input = time.monotonic()
+            self.condition.notify_all()
+        return True
+
+    def transcribe_round(self, items, epoch):
+        prepared = []
+        for key, text, mentions, *voice in items:
+            if not voice:
+                prepared.append((key, text, mentions))
+                continue
+            if self.stop.is_set() or self.control.get('paused') == '1' or self.control.get('epoch') != epoch:
+                return []
+            text, source = group_voice.transcribe(self.endpoints, voice[0])
+            with self.data.lock, self.data.db:
+                self.data.db.execute('UPDATE messages SET text=?,status=?,source=? WHERE event_key=?',
+                                     (text or group_voice.VOICE_LABEL,
+                                      'received' if text else 'voice_unrecognized', source, key))
+            log('group_voice_transcribed' if text else 'group_voice_unrecognized', source=source)
+            if text:
+                prepared.append((key, text, mentions))
+        if not prepared and not self.stop.is_set() and self.control.get('paused') != '1' and self.control.get('epoch') == epoch:
+            self.notice('这条语音我没听清。可以再说一次，或者发文字。')
+        return prepared
+
     def history(self, exclude):
         since = float(self.control.get('context_since'))
         with self.data.lock:
@@ -279,8 +333,12 @@ class Room:
         if not self.members_safe():
             log('group_membership_not_three')
             return
-        round_id = items[-1][0]
         epoch = self.control.get('epoch')
+        if any(len(item) == 4 for item in items):
+            items = self.transcribe_round(items, epoch)
+            if not items or self.stop.is_set() or self.control.get('paused') == '1' or self.control.get('epoch') != epoch:
+                return
+        round_id = items[-1][0]
         turn = int(self.control.get('turn'))+1
         self.control.set('turn', turn)
         text = '\n'.join(item[1] for item in items)[-6000:]

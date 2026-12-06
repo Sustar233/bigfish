@@ -37,8 +37,16 @@ def prompts_for(prompt):
     if not match:
         match = re.search(r'(?:生成|create|generate|draw)\s*(\d+)\s*(?:separate\s+)?(?:images|pictures|illustrations)\b', text, re.I)
     if not match:
+        match = re.search(r'(?:整|生|配|做|出|来|一组|一批|一套)\s*' + quantity, text)
+    if not match:
+        match = re.search(r'(?:头像|壁纸|插画|海报|封面|配图|图片)[，,：:\s]*(?:给我|来|做|出|要)?\s*' + quantity, text)
+    if not match and re.search(r'(?:来|画|出|做|整|生成)(?:一组|一套|一批).{0,30}(?:头像|壁纸|插画|海报|封面|表情包|图片|配图|风景图)',text):
+        # An unspecified set gets three variations.
+        count = 3
+    elif not match:
         return [prompt]
-    count = number(match[1])
+    else:
+        count = number(match[1])
     if count == 1:
         return [prompt]
     if not 2 <= count <= 32:
@@ -57,3 +65,4 @@ def enqueue(db, jobid, bot, key, prompt, now, kind, source):
             (id,bot,event_key,prompt,status,created,updated,kind,source_message_id)
             VALUES (?,?,?,?,?,?,?,?,?)''',
             (ident,bot,event,description,'queued',now + index / 100000,now,kind,source))
+    return len(prompts)

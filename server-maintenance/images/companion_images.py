@@ -13,8 +13,10 @@ def previous(db, bot, prompt, quote, now):
         if row:
             return row[0]
         raise ValueError('missing_image')
+    explicit = re.search(r'上一张|刚才|上张图|第\s*[0-9一二两三四五六七八九十]+\s*张', prompt)
+    window = TTL if explicit else 15 * 60
     row = db.execute("""SELECT id,event_key FROM jobs WHERE bot=? AND status='sent'
-                        AND updated>=? ORDER BY updated DESC,created DESC LIMIT 1""", (bot, now-TTL)).fetchone()
+                        AND updated>=? ORDER BY updated DESC,created DESC LIMIT 1""", (bot, now-window)).fetchone()
     if row:
         batch = row[1].split('/')[1] if row[1].startswith('\x00batch/') else row[0]
         rows = db.execute("""SELECT id FROM jobs WHERE bot=? AND (id=? OR instr(event_key,?)=1)

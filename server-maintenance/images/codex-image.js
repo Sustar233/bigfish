@@ -44,7 +44,7 @@ export async function codexImageCommand(text, key, bot, imageCount = 0, messageI
     if (parsed.action === 'edit' && (!imageCount || messageId == null))
         return '图没跟过来，把图和要改的地方放同一条消息里发我。';
     if (parsed.action !== 'status' && (!parsed.prompt || [...parsed.prompt].length > 4000))
-        return '用法：生图：一个可爱的小猪\n每条描述请控制在1–4000字，一次画一张。';
+        return '用法：生图：一个可爱的小猪\n每条描述请控制在1–4000字，可以写“来三张治愈系壁纸”。';
     if (imageCount > 5) return '一次最多5张就好，第一张放要改的图，后面放参考图。';
     try {
         const token = (await readFile(ROOT + 'client-token', 'utf8')).trim();
@@ -65,6 +65,7 @@ export async function codexImageCommand(text, key, bot, imageCount = 0, messageI
             return '[绘图' + result.job.id.slice(0, 6) + '] ' + (labels[result.job.status] ?? result.job.status);
         }
         if (result.duplicate) return '这条我接过了，没再画一遍。';
+        if (result.count > 1) return '这组 ' + result.count + ' 张，画好一张发一张。';
         if (parsed.action === 'edit') return imageCount > 1 ? '行，第一张我来改，后面的拿来参考。' : '行，这张交给我。';
         return imageCount ? '行，照着参考图画。' : '行，开画。画好了给你。';
     } catch {
