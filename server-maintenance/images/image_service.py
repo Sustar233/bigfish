@@ -1,3 +1,4 @@
+from response_phrases import phrase
 """Owner-only QQ image jobs using Codex's built-in image generation, no API fallback."""
 import base64
 from gif_output import wants_gif, storyboard_prompt, encode_storyboard, validate_gif, deliver_gif
@@ -398,7 +399,7 @@ class Service:
             code = str(exc) if str(exc) in FAILURES else 'unavailable'
             self.mark(job['id'], 'failed', error=code)
             try:
-                self.notify(job['bot'], FAILURES[code] + ' [绘图' + job['id'][:6] + ']')
+                self.notify(job['bot'], phrase(code, str(self.private) + '/' + job['bot'], fallback=FAILURES[code]) + ' [绘图' + job['id'][:6] + ']')
             except Exception:
                 pass
             log('image_failed', job=job['id'], code=code)

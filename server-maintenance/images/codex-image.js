@@ -1,3 +1,4 @@
+import { responsePhrase } from './response-phrases.js';
 // Owner-only native Codex image job client for the DeepSeek OneBot adapter.
 import { readFile } from 'node:fs/promises';
 const ROOT = '/home/ubuntu/server-maintenance/images/.private/';
@@ -58,17 +59,18 @@ export async function codexImageCommand(text, key, bot, imageCount = 0, messageI
         if (!response.ok && response.status !== 400) throw new Error('unavailable');
         const result = await response.json();
         if (result.error === 'missing_image') return '没找到你指的那张图，把原图发我就能接着改。';
-        if (result.error) return result.error === 'busy' ? '这会儿还有几张在画，等会儿再来找我。' : '刚才没接上，过会儿再试一下。';
+        if (result.error) return result.error === 'busy' ? responsePhrase('busy', bot) : responsePhrase('unavailable', bot);
         if (status) {
+            if (result.job?.status === 'failed') return '[绘图' + result.job.id.slice(0,6) + '] ' + responsePhrase(result.job.error || 'unavailable', bot);
             if (!result.job) return '还没画过呢。想画什么，发“生图：……”给我就行。';
             const labels = { queued: '前面还有图在画，稍等我一下。', generating: '还在画，画好就发你。', generated: '图已经好了，等QQ连上就发。', sending: '画好了，正在发给你。', sent: '图已经发过去啦。', sent_relayed: '图已经补发过去啦。', delivery_failed: '图好了，但QQ没传上去，成品还留着。', failed: '这次没弄成。', uncertain: '刚才没确认发没发到，你先看看聊天里有没有图，我先不重发。' };
             return '[绘图' + result.job.id.slice(0, 6) + '] ' + (labels[result.job.status] ?? result.job.status);
         }
-        if (result.duplicate) return '这条我接过了，没再画一遍。';
+        if (result.duplicate) return responsePhrase('duplicate', bot);
         if (result.count > 1) return '这组 ' + result.count + ' 张，画好一张发一张。';
-        if (parsed.action === 'edit') return imageCount > 1 ? '行，第一张我来改，后面的拿来参考。' : '行，这张交给我。';
-        return imageCount ? '行，照着参考图画。' : '行，开画。画好了给你。';
+        if (parsed.action === 'edit') return imageCount > 1 ? responsePhrase('edit_references', bot) : responsePhrase('edit', bot);
+        return imageCount ? responsePhrase('references', bot) : responsePhrase('generate', bot);
     } catch {
-        return '画图那边暂时没连上，过会儿再试。';
+        return responsePhrase('network', bot);
     }
 }
