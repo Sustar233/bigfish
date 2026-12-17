@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -48,7 +49,7 @@ class ContextTests(unittest.TestCase):
     def test_old_schema_migrates_without_fabricating_message_time(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)/'chat.db'
-            with sqlite3.connect(p) as db:
+            with closing(sqlite3.connect(p)) as db, db:
                 db.execute('CREATE TABLE history(id INTEGER PRIMARY KEY,role TEXT,content TEXT)')
                 db.execute("INSERT INTO history(role,content) VALUES('user','旧消息')")
             s = bridge.Store(p)
@@ -86,6 +87,17 @@ class ContextTests(unittest.TestCase):
 
 
 class SearchTests(unittest.TestCase):
+    def test_local_recall_and_no_search_requests_stay_local(self):
+        for text in ('帮我查一下之前我们约的咖啡店', '查查聊天记录里说过的天气',
+                     '今天的天气不用联网查', '别上网，查一下之前我说的事', '不要搜索今天的股价'):
+            self.assertEqual(search_mode(text), 'disabled', text)
+        self.assertTrue(wants_archive('查查聊天记录里说过的天气'))
+        self.assertFalse(wants_archive('接着画第二张'))
+        self.assertFalse(wants_archive('不用翻聊天记录，昨天的事先不说了'))
+        self.assertEqual(search_mode('帮我联网查一下昨天的新闻'), 'live')
+        self.assertEqual(search_mode('查一下昨天的天气'), 'live')
+        self.assertEqual(search_mode('查一下 token=secret'), 'blocked')
+
     def test_routing_distinguishes_chat_general_search_and_fresh_queries(self):
         self.assertEqual(search_mode('今天心情不太好'), 'disabled')
         self.assertEqual(search_mode('查一下黑洞是什么'), 'cached')

@@ -15,6 +15,84 @@ def event(**updates):
 
 
 class GroupTests(unittest.TestCase):
+    def make_room(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        endpoints = {label: Mock() for label in g.ACCOUNTS}
+        for endpoint in endpoints.values():
+            endpoint.request.return_value = {'online': True}
+        room = g.Room(directory.name, endpoints)
+        self.addCleanup(room.close)
+        room.members_safe = Mock(return_value=True)
+        room.send = Mock()
+        room.generate = Mock(return_value='收到。')
+        return room
+
+    def test_group_retrieval_once_for_both_without_echoing_either_input(self):
+        room = self.make_room()
+        room.data.record('old','user','小岛咖啡店，约在周五')
+        items = [('q1','你们还记得小岛咖啡店吗',[]), ('q2','小岛咖啡店几点见',[])]
+        for key, text, _ in items:
+            room.data.record(key, 'user', text)
+        with patch.object(room.data,'recall_archive',wraps=room.data.recall_archive) as archive, \
+             patch.object(room.data,'recall',wraps=room.data.recall) as memory:
+            room.process(items)
+        self.assertEqual(room.generate.call_count, 2)
+        archive.assert_called_once()
+        memory.assert_called_once()
+        for call in room.generate.call_args_list:
+            self.assertIn('周五', call.kwargs['memory'])
+            self.assertNotIn('几点见', call.kwargs['memory'])
+            self.assertNotIn('还记得', call.kwargs['memory'])
+
+    def test_offline_default_does_not_silence_unaddressed_round_or_steal_explicit_call(self):
+        room = self.make_room()
+        room.control.set('turn', 1)
+        room.endpoints['harness'].request.return_value = {'online': False}
+        room.process([('greeting','晚上好',[])])
+        room.send.assert_called_once_with('codex','收到。',epoch='0')
+        room.process([('direct','大肥鱼你在吗',[])])
+        room.process([('tagged','你在吗',[g.ACCOUNTS['harness']])])
+        self.assertEqual(room.send.call_count, 1)
+
+    def test_failed_first_model_does_not_invent_a_previous_reply(self):
+        room = self.make_room()
+        room.generate.side_effect = [RuntimeError('model'), '收到。']
+        room.process([('first','你们在吗',[])])
+        self.assertNotIn('搭档', room.generate.call_args.args[2])
+        room.send.assert_called_once_with('codex','收到。',epoch='0')
+
+    def test_clear_during_final_account_check_cancels_before_send(self):
+        room = self.make_room()
+        del room.send  # Exercise the actual send path with a fake OneBot endpoint.
+        endpoint = room.endpoints['harness']
+        endpoint.verify_account.side_effect = lambda: room.invalidate(pause=False)
+        room.process([('round','你们在吗',[])])
+        self.assertEqual(room.generate.call_count, 1)
+        self.assertEqual([c.args[0] for c in endpoint.request.call_args_list], ['get_status'])
+        status = room.data.db.execute("SELECT status FROM messages WHERE event_key='round/harness'").fetchone()
+        self.assertEqual(status, ('cancelled_before_send',))
+
+    def test_reset_during_member_check_invalidates_round_before_call(self):
+        room = self.make_room()
+        def reset():
+            room.control.set('epoch', 1)
+            return True
+        room.members_safe.side_effect = reset
+        room.process([('old','你们在吗',[])])
+        room.generate.assert_not_called()
+        room.send.assert_not_called()
+
+    def test_pause_while_reading_picture_prevents_chat_generation(self):
+        room = self.make_room()
+        def pause(*_):
+            room.control.set('paused', 1)
+            return '旧描述'
+        room.pictures.describe = pause
+        room.process([('old','你们看看这张图',[])])
+        room.generate.assert_not_called()
+        room.send.assert_not_called()
+
     def test_voice_uses_receiving_account_ids_once_and_never_replays(self):
         with tempfile.TemporaryDirectory() as td:
             room = g.Room(td, endpoints={'codex': Mock(), 'harness': Mock()})
@@ -130,7 +208,7 @@ class GroupTests(unittest.TestCase):
                     room.send = Mock()
                     with patch.object(g, 'participants', return_value=[failing, succeeding]):
                         room.process([('owner/failure', '你们聊聊', [])])
-                    room.send.assert_called_once_with(succeeding, '我来接。')
+                    room.send.assert_called_once_with(succeeding, '我来接。', epoch='0')
                     self.assertEqual(room.generate.call_count, 2)
                 finally:
                     room.close()
@@ -221,7 +299,7 @@ class GroupTests(unittest.TestCase):
             try:
                 room.members_safe=Mock(return_value=True)
                 room.generate=Mock(return_value='ok')
-                room.send=Mock(side_effect=lambda *a:room.pending.append(('new','新话题',[])))
+                room.send=Mock(side_effect=lambda *a,**kw:room.pending.append(('new','新话题',[])))
                 room.process([('owner/test','你们聊聊',[])])
                 self.assertEqual(room.generate.call_count,1)
                 self.assertEqual(len(room.pending),1)

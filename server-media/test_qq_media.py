@@ -79,13 +79,32 @@ class VoiceBoundaryTests(unittest.TestCase):
             self.assertFalse(restored.settings['stickers_enabled'])
             self.assertEqual(media.command('/表情 得意')['sticker'], '得意')
 
-    def test_media_failure_preserves_already_acknowledged_text(self):
+    def test_synthesis_failure_falls_back_to_text_once(self):
         with tempfile.TemporaryDirectory() as tmp:
-            request = Mock(side_effect=RuntimeError('offline'))
+            request = Mock(return_value={'message_id': 902})
             media = QQMedia(tmp, CONFIG, request)
             with patch.object(media, 'synthesize', side_effect=RuntimeError('tts_down')):
                 self.assertEqual(media.deliver('回复正文', '用语音回我', False, {}), [])
             self.assertEqual(request.call_count, 1)
+            self.assertEqual(request.call_args.args[1]['message'], [{'type':'text','data':{'text':'回复正文'}}])
+
+    def test_uncertain_voice_or_fallback_is_not_retried_or_reported_as_sent(self):
+        for synthesis in (b'X'*200, RuntimeError('tts_down')):
+            with self.subTest(synthesis=type(synthesis)), tempfile.TemporaryDirectory() as tmp:
+                request = Mock(side_effect=RuntimeError('offline'))
+                media = QQMedia(tmp, CONFIG, request)
+                with patch.object(media, 'synthesize', side_effect=[synthesis]):
+                    with self.assertRaisesRegex(RuntimeError, 'offline'):
+                        media.deliver('回复正文', '用语音回我', False, {})
+                self.assertEqual(request.call_count, 1)
+
+    def test_sticker_failure_does_not_resend_acknowledged_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            request = Mock()
+            media = QQMedia(tmp, CONFIG, request)
+            with patch.object(media, 'send_sticker', side_effect=RuntimeError('offline')):
+                self.assertEqual(media.deliver('正文', '你好', False, {'sticker': '收到'}), [])
+            request.assert_not_called()
 
     def run_worker(self, transcription_fails):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, 'ROOT', Path(tmp)):
@@ -108,11 +127,15 @@ class VoiceBoundaryTests(unittest.TestCase):
             self.assertTrue(client.admit(voice_event()))
             self.assertFalse(client.admit(voice_event()))
             with patch('bridge.model_reply', return_value='大人好。') as model, \
-                 patch.object(client.media, 'deliver', return_value=[]), patch('qq_media.time.sleep'):
+                 patch.object(client.media, 'synthesize', return_value=b'X'*200), patch('qq_media.time.sleep'):
                 thread = threading.Thread(target=client.work)
                 thread.start()
                 thread.join(5)
-                self.assertFalse(thread.is_alive())
+                if thread.is_alive():
+                    client.stop.set()
+                    thread.join(2)
+                    store.close()
+                    self.fail('worker did not send a reply')
                 self.assertEqual(model.call_count, 0 if transcription_fails else 1)
                 if not transcription_fails:
                     self.assertEqual(model.call_args.args[1], '小c你好')
@@ -121,6 +144,7 @@ class VoiceBoundaryTests(unittest.TestCase):
             sent = [data for action, data in calls if action == 'send_private_msg']
             self.assertEqual(len(sent), 1)
             self.assertEqual(sent[0]['user_id'], 1000000001)
+            self.assertEqual(sent[0]['message'][0]['type'], 'text' if transcription_fails else 'record')
             store.close()
 
     def test_voice_worker_archives_transcript_and_runs_model_once(self):

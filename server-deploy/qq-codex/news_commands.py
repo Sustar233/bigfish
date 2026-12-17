@@ -1,4 +1,5 @@
 """Owner-only news status/feedback commands; no general filesystem or shell tool."""
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -55,6 +56,12 @@ def news_followup(records, text):
     clean = text.strip().rstrip('？?。！!')
     if clean in ('看新闻偏好','查看新闻偏好','新闻偏好是什么','我的新闻偏好','新闻偏好'):
         return news_command(records,'/新闻偏好','')
+    # Descriptions, examples and questions are not permission to change a rule.
+    question = text.rstrip().endswith(('?', '？')) or clean.endswith(('吗', '么', '如何', '怎么样'))
+    if question and not re.search(r'来源|原文|链接', clean):
+        return None
+    if re.search(r'^(?:如果|比如|假设|能否|请问)|[“「"].*(?:多推|少推|优先|只推|关注)', clean):
+        return None
     if match := re.fullmatch(r'(?:以后)?(?:新闻)?\s*(多推|少推)(?:些|一点|一些)?\s*(国际政治|战争安全|全球经济|灾害卫生|科技科学|中国及周边|科技新闻|科学新闻|战争新闻)', clean):
         return news_command(records,'/新闻偏好',f'{match[2]} {match[1]}')
     if clean.startswith('新闻偏好：'):
@@ -63,7 +70,10 @@ def news_followup(records, text):
         return news_command(records,'/新闻偏好','规则 额外选题偏好：'+match[1])
     if match := re.fullmatch(r'(?:请|帮我)?(?:给)?(?:我的)?新闻偏好(?:加一条|补充)[：: ]*(.+)', clean):
         return news_command(records,'/新闻偏好','加规则 '+match[1])
-    if re.fullmatch(r'(?:记住[，,：: ]*)?(?:以后|今后|请|帮我)(?=.*(?:新闻|快报|简报))(?=.*(?:多推|少推|优先|只推|关注)).{3,220}', clean):
+    if (not re.search(r'不要|不用|别|不想|如果|比如|怎么|为什么|解释|翻译|举例|[？?]', text)
+            and re.search(r'新闻|快报|简报', clean)
+            and re.fullmatch(r'(?:记住[，,：: ]*)?(?:(?:以后|今后)(?:请|帮我)?|请|帮我)'
+                             r'(?:新闻|快报|简报)?(?:多推|少推|只推|优先(?:推送|关注|报道)|关注).{1,220}', clean)):
         return news_command(records,'/新闻偏好','加规则 '+clean)
     recent = r'(?:刚才(?:这|那)?条|这条|那条|上一条)(?:新闻|快报)?'
     if re.fullmatch(recent+r'(?:的)?(?:来源|原文|链接)(?:呢|是什么|给我看看)?[？?。！!]*', text.strip()):
@@ -108,7 +118,7 @@ def news_command(records, command, argument):
     path = NEWS/'.private/news.sqlite3'
     if not path.exists():
         return '新闻服务尚未初始化。'
-    with sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
         if command == '/新闻来源':
             found = resolve_items(db, argument.strip())
             if not found:

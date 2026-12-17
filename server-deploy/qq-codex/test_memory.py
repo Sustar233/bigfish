@@ -90,6 +90,33 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result[2],'visible reply')
         self.assertNotIn('hidden reasoning',json.dumps(result))
 
+    def test_sensitive_and_current_turn_entries_do_not_hide_good_matches(self):
+        with tempfile.TemporaryDirectory() as td:
+            data = Data(td, 'room')
+            try:
+                data.record('old', 'user', '小岛咖啡店约在九点')
+                data.record('secret', 'user', '小岛咖啡店密码：secret')
+                data.record('q1', 'user', '小岛咖啡店还记得吗')
+                data.record('q2', 'user', '小岛咖啡店几点')
+                found = data.recall_archive('小岛咖啡店', exclude_keys=('q1','q2'), limit=1)
+                self.assertIn('九点', found)
+                self.assertNotIn('secret', found)
+            finally:
+                data.close()
+
+    def test_recall_ranks_the_subject_above_repeated_question_words(self):
+        with tempfile.TemporaryDirectory() as td:
+            data = Data(td, 'room')
+            try:
+                data.record('old', 'user', '上次准备考试时有点紧张')
+                data.record('other', 'user', '还记得昨天说过的音乐吗')
+                self.assertIn('紧张', data.recall_archive('还记得昨天说过的考试吗？', limit=1))
+                self.assertEqual(data.recall_archive('还记得昨天说过的吗'), '')
+                data.record('mixed', 'user', 'Python 考试')
+                self.assertIn('Python', data.recall_archive('PYTHON 考试'))
+            finally:
+                data.close()
+
     def test_clear_command_retains_archive_and_file_destination_is_fixed(self):
         with tempfile.TemporaryDirectory() as td:
             store=bridge.Store(Path(td)/'chat.sqlite3')

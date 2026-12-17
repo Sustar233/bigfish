@@ -1,3 +1,4 @@
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -16,7 +17,7 @@ class NewsCommandTests(unittest.TestCase):
             (root/'.private').mkdir()
             records = root/'records'
             records.mkdir()
-            with sqlite3.connect(root/'.private/news.sqlite3') as db:
+            with closing(sqlite3.connect(root/'.private/news.sqlite3')) as db, db:
                 db.executescript('CREATE TABLE events(key TEXT,payload TEXT); CREATE TABLE outbox(id INTEGER,kind TEXT,event_key TEXT,status TEXT,sent REAL);')
                 for key in ('delivered-story', 'pending-story'):
                     db.execute('INSERT INTO events VALUES(?,?)', (key,json.dumps({'title':key,'category':'科技科学',
@@ -46,7 +47,7 @@ class NewsCommandTests(unittest.TestCase):
             records=root/'records'
             records.mkdir()
             (root/'.private/interest_preferences.json').write_text(json.dumps({'topic_weights':{'科技科学':1.5}}))
-            with sqlite3.connect(root/'.private/news.sqlite3') as db:
+            with closing(sqlite3.connect(root/'.private/news.sqlite3')) as db, db:
                 db.executescript('CREATE TABLE events(key TEXT,payload TEXT); CREATE TABLE digest_items(day TEXT,position INTEGER,event_key TEXT,payload TEXT);')
                 db.execute('INSERT INTO digest_items VALUES(?,?,?,?)',('2026-11-17',1,'story-one',json.dumps({
                     'title':'新闻原文','category':'科技科学','sources':[{'publisher':'BBC','url':'https://bbc.com/news/a'}]})))
@@ -73,7 +74,7 @@ class NewsCommandTests(unittest.TestCase):
             (root/'.private').mkdir()
             records = root/'records'
             records.mkdir()
-            with sqlite3.connect(root/'.private/news.sqlite3') as db:
+            with closing(sqlite3.connect(root/'.private/news.sqlite3')) as db, db:
                 db.executescript('CREATE TABLE state(key TEXT,value TEXT); CREATE TABLE events(key TEXT,payload TEXT); CREATE TABLE outbox(status TEXT);')
                 db.execute('INSERT INTO events VALUES(?,?)', ('event-one', json.dumps({'category': '全球经济'})))
             with patch.object(n, 'NEWS', root):

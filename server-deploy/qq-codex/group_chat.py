@@ -11,10 +11,11 @@ import threading
 import time
 
 from bridge import Bridge, model_reply, log
+import onebot_events
 import group_voice
 from qzone_group import handle_group_qzone
-from qq_data import Data, approved_persona, SENSITIVE
-from chat_context import prepare_history, timestamp, wants_archive
+from qq_data import Data, approved_persona
+from chat_context import prepare_history, timestamp
 
 GROUP = '1000000004'
 OWNER = '1000000001'
@@ -39,11 +40,9 @@ def parse_group(event):
         return None
     if str(event.get('user_id')) != OWNER or str(event.get('self_id')) not in ACCOUNTS.values():
         return None
-    if not isinstance(event.get('time'), (int, float)) or event.get('message_id') is None:
+    if not onebot_events.valid_message(event):
         return None
     segments = event.get('message')
-    if not isinstance(segments, list):
-        return None
     text = ''.join(s.get('data', {}).get('text', '') for s in segments
                    if isinstance(s, dict) and s.get('type') == 'text'
                    and isinstance(s.get('data', {}).get('text'), str)).strip()
@@ -66,7 +65,7 @@ def parse_group(event):
     return key, text if voice else text or '嗯？', mentions, event['time']
 
 
-def participants(text, mentions, turn):
+def participants(text, mentions, turn, online=None):
     tagged=[label for label,account in ACCOUNTS.items() if account in mentions]
     if tagged:
         return tagged
@@ -84,6 +83,8 @@ def participants(text, mentions, turn):
     # Preserve explicit addressing and the existing Codex participation schedule.
     if not c and not h:
         result = ['harness'] + [label for label in result if label != 'harness']
+        if online is not None and 'harness' not in online and 'codex' in online:
+            return ['codex']
     return result
 
 
@@ -94,7 +95,9 @@ class Control:
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.executescript('''CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT);
-          CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY,at REAL,round TEXT,bot TEXT,status TEXT);''')
+          CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY,at REAL,round TEXT,bot TEXT,status TEXT);
+          CREATE INDEX IF NOT EXISTS calls_by_round ON calls(round,bot);
+          CREATE INDEX IF NOT EXISTS calls_by_time ON calls(at);''')
         self.db.commit()
 
     def get(self, key, default='0'):
@@ -109,6 +112,16 @@ class Control:
     def claim(self, key):
         with self.lock, self.db:
             return self.db.execute('INSERT OR IGNORE INTO events VALUES(?)', (key,)).rowcount == 1
+
+    def invalidate(self, *, pause):
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO state VALUES('epoch','1') ON CONFLICT(key) DO UPDATE SET value=value+1")
+            key, value = ('paused', '1') if pause else ('context_since', str(time.time()))
+            self.db.execute('INSERT OR REPLACE INTO state VALUES(?,?)', (key, value))
+
+    def active(self, epoch):
+        with self.lock:
+            return self.get('paused') != '1' and self.get('epoch') == epoch
 
     def reserve(self, round_id, bot, now=None):
         now = time.time() if now is None else now
@@ -133,6 +146,10 @@ class Control:
         self.db.close()
 
 
+class StaleRound(Exception):
+    """The room was reset or paused during the final OneBot checks."""
+
+
 class Room:
     def __init__(self, root=ROOT, endpoints=None):
         self.root = Path(root)
@@ -148,13 +165,24 @@ class Room:
         self.last_input = 0
         self.stop = threading.Event()
         self.endpoints = endpoints or {}
-        self.round_context = None
 
-    def send(self, label, text):
+    def active(self, epoch):
+        return not self.stop.is_set() and self.control.active(epoch)
+
+    def invalidate(self, *, pause):
+        with self.condition:
+            self.control.invalidate(pause=pause)
+            self.pending.clear()
+            self.picture_quotes.clear()
+            self.condition.notify_all()
+
+    def send(self, label, text, *, epoch=None):
         if not self.members_safe():
             raise RuntimeError('group membership changed')
         bridge = self.endpoints[label]
         bridge.verify_account()
+        if epoch is not None and not self.active(epoch):
+            raise StaleRound
         return bridge.request('send_group_msg', {'group_id': int(GROUP),
             'message': [{'type': 'text', 'data': {'text': text[:3000]}}], 'auto_escape': True})
 
@@ -204,6 +232,7 @@ class Room:
                 if quote is not None:
                     if len(self.picture_quotes)>=32: self.picture_quotes.clear()
                     self.picture_quotes[key]=str(quote)
+        epoch = self.control.get('epoch')
         if not self.control.claim(key):
             return False
         self.data.record(key, 'user', text, occurred=occurred,
@@ -212,11 +241,7 @@ class Room:
         if handle_group_qzone(self, key, text, mentions, OWNER, GROUP, ACCOUNTS, PRIVATE):
             return True
         if cmd in ('暂停群聊', '/暂停群聊', '先别聊了', '你们先别聊了'):
-            self.control.set('paused', '1')
-            self.control.set('epoch',int(self.control.get('epoch'))+1)
-            with self.condition:
-                self.pending.clear()
-                self.condition.notify_all()
+            self.invalidate(pause=True)
             self.notice('好，先安静。有事说“继续群聊”就行。')
             return True
         if cmd in ('继续群聊', '/继续群聊'):
@@ -227,18 +252,16 @@ class Room:
             self.notice('不用@，普通群聊大肥鱼优先接话，小c按原节奏参与；点名时由被点名的一位回复。连续消息合并处理，每次最多两条，机器人消息不续开新轮。暂停群聊／继续群聊 可切换。合计上限6次/分钟、60次/小时、300次/滚动24小时；/空间点赞 或“你们给我最新一条说说点赞”可让两位点赞，点名则只由对应账号执行；/空间状态 查看结果；档案与记忆管理请私聊Codex。当前'+('暂停中。' if self.control.get('paused') == '1' else '开启。'))
             return True
         if cmd in ('/群清空', '/new'):
-            self.control.set('epoch',int(self.control.get('epoch'))+1)
-            self.control.set('context_since', time.time())
-            with self.condition:
-                self.pending.clear()
+            self.invalidate(pause=False)
             self.notice('换个话题，旧记录留着。')
             return True
         if text.startswith('/'):
             self.notice('档案、记忆和导出命令请私聊我，群里不执行这些管理操作。')
             return True
-        if self.control.get('paused') == '1':
-            return True
         with self.condition:
+            if not self.active(epoch):
+                self.data.mark(key, 'not_queued_paused')
+                return True
             self.pending.append((key, text[:4000], mentions))
             self.pending = self.pending[-20:]
             self.last_input = time.monotonic()
@@ -274,7 +297,7 @@ class Room:
             if not voice:
                 prepared.append((key, text, mentions))
                 continue
-            if self.stop.is_set() or self.control.get('paused') == '1' or self.control.get('epoch') != epoch:
+            if not self.active(epoch):
                 return []
             text, source = group_voice.transcribe(self.endpoints, voice[0])
             with self.data.lock, self.data.db:
@@ -284,7 +307,7 @@ class Room:
             log('group_voice_transcribed' if text else 'group_voice_unrecognized', source=source)
             if text:
                 prepared.append((key, text, mentions))
-        if not prepared and not self.stop.is_set() and self.control.get('paused') != '1' and self.control.get('epoch') == epoch:
+        if not prepared and self.active(epoch):
             self.notice('这条语音我没听清。可以再说一次，或者发文字。')
         return prepared
 
@@ -298,17 +321,14 @@ class Room:
                 continue
             actor = json.loads(payload or '{}').get('speaker', '用户')
             history.append({'role': role, 'content': f'{actor}：{text[:1500]}', 'occurred': occurred})
-        history, self.round_context = prepare_history(history)
-        while history and sum(len(x['content']) for x in history) > 9000:
-            history.pop(0)
-        return history
+        return prepare_history(history, max_chars=9000)
 
-    def generate(self, label, history, text, query=None):
+    def generate(self, label, history, text, query=None, *, memory=None, context=None):
         query = text if query is None else query
-        fragments = self.data.recall_archive(query) if wants_archive(query) else ''
-        memory = '本群已确认记忆：\n'+self.data.recall(query)+'\n本群历史资料（按日期理解，不代表当前状态）：\n'+fragments
+        if memory is None:
+            memory = self.data.conversation_memory(query)
         persona = approved_persona(PRIVATE[label])+'\n'+RULES+'\n你当前是'+('小c；另一位是大肥鱼。' if label == 'codex' else '大肥鱼；另一位是小c。')
-        context = self.round_context or prepare_history(history)[1]
+        context = context or prepare_history(history)[1]
         if label == 'codex':
             return model_reply(history, text, memory=memory, persona=persona, channel='group', context=context, search_query=query)
         prompt = persona+'\n程序运行信息：\n'+json.dumps(context,ensure_ascii=False)+'\n记忆资料：\n'+memory+'\n群聊记录 JSON：\n'+json.dumps(history+[{'role':'user','content':text}],ensure_ascii=False)+'\n只输出你这一条回复的正文。'
@@ -327,24 +347,24 @@ class Room:
             raise RuntimeError('Harness group generation failed')
         return output.strip()[:3000]
 
-    def process(self, items):
-        if self.control.get('paused') == '1':
+    def process(self, items, epoch=None):
+        epoch = self.control.get('epoch') if epoch is None else epoch
+        if not items or not self.active(epoch):
             return
         if not self.members_safe():
             log('group_membership_not_three')
             return
-        epoch = self.control.get('epoch')
+        if not self.active(epoch):
+            return
         if any(len(item) == 4 for item in items):
             items = self.transcribe_round(items, epoch)
-            if not items or self.stop.is_set() or self.control.get('paused') == '1' or self.control.get('epoch') != epoch:
+            if not items or not self.active(epoch):
                 return
         round_id = items[-1][0]
         turn = int(self.control.get('turn'))+1
         self.control.set('turn', turn)
         text = '\n'.join(item[1] for item in items)[-6000:]
         mentions = {v for item in items for v in item[2]}
-        history = self.history({item[0] for item in items})
-        chosen = participants(text, mentions, turn)
         online = []
         for label, endpoint in self.endpoints.items():
             try:
@@ -352,15 +372,18 @@ class Room:
                     online.append(label)
             except Exception:
                 pass
-        chosen = [label for label in chosen if label in online]
-        if not chosen:
+        chosen = [label for label in participants(text, mentions, turn, online) if label in online]
+        if not chosen or not self.active(epoch):
             return
+        keys = {item[0] for item in items}
+        history, context = self.history(keys)
         occurred = self.data.message_time(items[-1][0]) or time.time()
-        self.round_context['received_at'] = timestamp(occurred)
+        context['received_at'] = timestamp(occurred)
         history.append({'role':'user','content':'用户：'+text,'occurred':occurred,'sent_at':timestamp(occurred)})
-        visual=None
+        visual = memory = None
+        delivered = False
         for label in chosen[:2]:
-            if self.control.get('epoch') != epoch:
+            if not self.active(epoch):
                 break
             if label != chosen[0]:
                 with self.condition:
@@ -368,26 +391,42 @@ class Room:
                         break  # A new human message takes priority over a bot follow-up.
             call = self.control.reserve(round_id,label)
             if call is None:
-                if self.control.get('paused') != '1' and time.time()-float(self.control.get('last_limit_notice'))>600:
+                if self.active(epoch) and time.time()-float(self.control.get('last_limit_notice'))>600:
                     self.control.set('last_limit_notice',time.time())
                     self.notice('这阵子聊得有点密，先缓一下，避免刷掉太多额度。')
                 break
             try:
-                instruction = '回应用户刚才的话。' if label == chosen[0] else '接着刚才搭档的回复补一句或自然互动；本轮到你这条就结束。'
+                instruction = '接着刚才搭档的回复补一句或自然互动；本轮到你这条就结束。' if delivered else '回应用户刚才的话。'
                 if visual is None and 'codex' in self.endpoints:
-                    visual=self.pictures.describe(text,self.endpoints['codex'],ACCOUNTS['codex'],self.picture_quotes.pop(round_id,None))
+                    with self.condition:
+                        quote = self.picture_quotes.pop(round_id, None)
+                    visual = self.pictures.describe(text, self.endpoints['codex'], ACCOUNTS['codex'], quote)
                 if visual:
                     instruction+='\n'+visual
-                reply = self.generate(label,history,instruction,query=text)
-                if self.control.get('paused') == '1' or self.stop.is_set() or self.control.get('epoch') != epoch:
+                if memory is None and self.active(epoch):
+                    memory = self.data.conversation_memory(text, exclude_keys=keys)
+                if not self.active(epoch):
+                    self.control.mark(call,'cancelled_before_generation')
+                    break
+                reply = self.generate(label,history,instruction,query=text,memory=memory,context=context)
+                if not self.active(epoch):
                     self.control.mark(call,'cancelled_after_generation')
                     break
                 speaker = 'Codex' if label == 'codex' else '大肥鱼'
                 key = round_id+'/'+label
                 self.data.record(key,'assistant',reply,status='generated',source='qq-group',payload={'group_id':GROUP,'speaker':speaker,'sender':ACCOUNTS[label]})
-                self.send(label,reply)
+                try:
+                    self.send(label, reply, epoch=epoch)
+                except StaleRound:
+                    self.data.mark(key, 'cancelled_before_send')
+                    self.control.mark(call, 'cancelled_before_send')
+                    break
+                except Exception:
+                    self.data.mark(key, 'failed_or_uncertain')
+                    raise
                 self.data.mark(key,'sent')
                 self.control.mark(call,'sent')
+                delivered = True
                 history.append({'role':'assistant','content':speaker+'：'+reply,'occurred':time.time(),'sent_at':timestamp(time.time())})
                 log('group_reply_sent',bot=label)
             except Exception as exc:
@@ -407,44 +446,20 @@ class Room:
                 if remaining > 0:
                     self.condition.wait(min(remaining,1))
                     continue
+                try:
+                    epoch = self.control.get('epoch')
+                except sqlite3.Error as exc:
+                    log('group_state_unavailable', error_type=type(exc).__name__)
+                    self.condition.wait(1)
+                    continue
                 items,self.pending = self.pending,[]
             try:
-                self.process(items)
+                self.process(items, epoch)
             except Exception as exc:
                 log('group_round_failed',error_type=type(exc).__name__)
 
     def listen(self, label):
-        endpoint = self.endpoints[label]
-        retry_delay = 5
-        while not self.stop.is_set():
-            connected_at = None
-            failure = 'stream_closed'
-            try:
-                endpoint.verify_account()
-                with endpoint.request('_events',stream=True) as response:
-                    connected_at = time.monotonic()
-                    log('group_feed_connected',bot=label)
-                    data=[]
-                    while not self.stop.is_set():
-                        line=response.readline(262144)
-                        if not line:break
-                        if len(line)>=262144:raise ValueError('oversized SSE line')
-                        line=line.decode().rstrip('\r\n')
-                        if line.startswith('data:'):
-                            data.append(line[5:].lstrip())
-                            if sum(map(len,data))>524288:raise ValueError('oversized SSE event')
-                        elif not line and data:
-                            try:self.admit(json.loads('\n'.join(data)))
-                            except (ValueError,TypeError):log('group_invalid_event')
-                            data=[]
-            except Exception as exc:
-                failure = type(exc).__name__
-            if connected_at is not None and time.monotonic() - connected_at >= 30:
-                retry_delay = 5
-            if not self.stop.is_set():
-                log('group_feed_waiting', bot=label, error_type=failure, retry_seconds=retry_delay)
-            self.stop.wait(retry_delay)
-            retry_delay = min(60, retry_delay * 2)
+        onebot_events.listen(self.endpoints[label], self.stop, self.admit, log, bot=label)
 
     def close(self):
         self.control.close()

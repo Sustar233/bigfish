@@ -1,7 +1,8 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import bridge
 
 CONFIG = {'owner_qq': '1000000001', 'bot_qq': '1000000002',
@@ -38,7 +39,7 @@ class BridgeTests(unittest.TestCase):
             self.assertTrue(b.admit(event()))
             self.assertFalse(b.admit(event()))
             self.assertEqual(b.tasks.qsize(), 1)
-            store.db.close()
+            store.close()
 
     def test_history_is_bounded_and_reset_does_not_remove_dedup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,7 +51,7 @@ class BridgeTests(unittest.TestCase):
             store.clear()
             self.assertEqual(store.history(), [])
             self.assertFalse(store.claim('already-seen'))
-            store.db.close()
+            store.close()
 
     def test_reply_destination_and_segments_are_fixed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -62,7 +63,67 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(action, 'send_private_msg')
                 self.assertEqual(payload['user_id'], 1000000001)
                 self.assertEqual(payload['message'][0]['type'], 'text')
-            store.db.close()
+            store.close()
+
+    def test_status_write_error_does_not_kill_worker_or_repeat_send(self):
+        store = Mock()
+        store.mark.side_effect = [None, sqlite3.OperationalError('locked'), None, None]
+        client = bridge.Bridge(CONFIG, store)
+        client.verify_account = Mock()
+        client.command = Mock(return_value=('已处理', None))
+        client.tasks.put(('one', '/状态'))
+        client.tasks.put(('two', '/状态'))
+        client.send = Mock(side_effect=[TimeoutError(), None])
+        with patch.object(client.stop, 'is_set', side_effect=[False, False, True]):
+            client.work()
+        self.assertEqual(client.send.call_count, 2)
+        self.assertEqual(client.command.call_count, 2)
+        store.mark.assert_called_with('two', 'sent')
+
+    def test_news_actions_use_shared_handler_and_questions_do_not_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = bridge.Store(Path(tmp)/'state.db', account='test-bot')
+            try:
+                self.assertEqual(store.data.account, 'test-bot')
+                b = bridge.Bridge(CONFIG, store)
+                with patch('news_commands.news_command', return_value='handled') as handler:
+                    self.assertEqual(b.command('以后多推科学新闻','m1'), ('handled', None))
+                    handler.assert_called_once_with(store.data.root, '/新闻偏好', '科学新闻 多推')
+                    handler.reset_mock()
+                    for text in ('以后多推科学新闻可以吗？', '以后别多推科学新闻', '请解释新闻优先推送的原理',
+                                 '帮我翻译“以后新闻优先推送数学突破”', '帮我查一下今天值得关注的新闻',
+                                 '请总结今天最值得关注的新闻', '你好 Harness'):
+                        self.assertEqual(b.command(text, 'm2'), (None, None), text)
+                    handler.assert_not_called()
+                    self.assertEqual(b.command('刚才那条新闻的来源呢？','m3'), ('handled', None))
+                    handler.assert_called_once_with(store.data.root, '/新闻来源', '刚才')
+                with patch('bridge.news_command', return_value='handled') as handler:
+                    self.assertEqual(b.command('/新闻偏好','m4'), ('handled', None))
+                    self.assertIn('不加其他账号', b.command('/新闻偏好 群','m5')[0])
+                    handler.assert_called_once_with(store.data.root, '/新闻偏好', '')
+            finally:
+                store.close()
+
+    def test_busy_duplicate_does_not_overwrite_status_and_retry_can_enter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = bridge.Store(Path(tmp)/'state.db')
+            try:
+                b = bridge.Bridge(CONFIG, store)
+                for i in range(b.tasks.maxsize):
+                    self.assertTrue(b.admit(event(message_id=i)))
+                def status(i):
+                    key = bridge.parse_event(event(message_id=i), CONFIG)[0]
+                    return store.data.db.execute('SELECT status FROM messages WHERE event_key=?',
+                                                 (key+'/user',)).fetchone()[0]
+                self.assertFalse(b.admit(event(message_id=0)))
+                self.assertEqual(status(0), 'received')
+                self.assertFalse(b.admit(event(message_id=99)))
+                self.assertEqual(status(99), 'not_queued_busy')
+                b.tasks.get_nowait()
+                self.assertTrue(b.admit(event(message_id=99)))
+                self.assertEqual(status(99), 'received')
+            finally:
+                store.close()
 
 
 if __name__ == '__main__':

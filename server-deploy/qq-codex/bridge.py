@@ -16,10 +16,11 @@ import re
 import sys
 sys.path.insert(0, '/home/ubuntu/server-maintenance/usage')
 from usage_meter import run_metered
+import onebot_events
 from qq_data import Data, approved_persona
 from qzone_commands import qzone_command
-from chat_context import prepare_history, timestamp, wants_archive, search_mode, public_url
-from news_commands import news_command
+from chat_context import prepare_history, timestamp, search_mode, public_url
+from news_commands import news_command, news_followup
 
 ROOT = Path(__file__).resolve().parent
 SYSTEM = '''你是用户通过 QQ 私聊使用的 AI 助手。默认用自然、简洁的中文回答。
@@ -50,7 +51,7 @@ def parse_event(event, config):
             or str(event.get('self_id')) != str(config['bot_qq'])):
         return None
     message = event.get('message')
-    if not isinstance(message, list):
+    if not onebot_events.valid_message(event):
         return None
     text = ''.join(x.get('data', {}).get('text', '') for x in message
                    if isinstance(x, dict) and x.get('type') == 'text'
@@ -63,15 +64,16 @@ def parse_event(event, config):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, account='1000000002'):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.RLock()
         self.db.execute('CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, status TEXT, created REAL)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS events_created ON events(created)')
         self.db.execute('CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, role TEXT, content TEXT)')
         if 'occurred' not in {r[1] for r in self.db.execute('PRAGMA table_info(history)')}:
             self.db.execute('ALTER TABLE history ADD COLUMN occurred REAL')
         self.db.commit()
-        self.data = Data(Path(path).parent / 'records', '1000000002')
+        self.data = Data(Path(path).parent / 'records', account)
         if not self.data.db.execute("SELECT 1 FROM metadata WHERE key='legacy_imported'").fetchone():
             self.data.import_legacy(self.db.execute('SELECT id,role,content FROM history ORDER BY id').fetchall())
             with self.data.db:
@@ -79,9 +81,10 @@ class Store:
 
     def claim(self, key):
         with self.lock, self.db:
+            now = time.time()
+            self.db.execute('DELETE FROM events WHERE created < ?', (now-7*86400,))
             result = self.db.execute('INSERT OR IGNORE INTO events VALUES (?, ?, ?)',
-                                     (key, 'queued', time.time()))
-            self.db.execute('DELETE FROM events WHERE created < ?', (time.time()-7*86400,))
+                                     (key, 'queued', now))
             return result.rowcount == 1
 
     def mark(self, key, status):
@@ -258,9 +261,10 @@ class Bridge:
         parsed = parse_event(event, self.config)
         if parsed is None:
             return False
-        self.store.data.record(parsed[0]+'/user', 'user', parsed[1], occurred=event['time'])
-        if self.tasks.full():
-            self.store.data.mark(parsed[0]+'/user', 'not_queued_busy')
+        busy = self.tasks.full()
+        self.store.data.record(parsed[0]+'/user', 'user', parsed[1], occurred=event['time'],
+                               status='not_queued_busy' if busy else 'received')
+        if busy:
             return False
         if not self.store.claim(parsed[0]):
             return False
@@ -292,19 +296,22 @@ class Bridge:
             return qzone_reply, None
         command, _, arg = text.partition(' ')
         data, external = self.store.data, None
+        if not command.startswith('/'):
+            return news_followup(data.root, text), None
         target = arg.split(' ', 1)[0].lower()
         external_group = target in ('群', '群聊', 'group', '1000000004')
-        if external_group or target in ('harness', 'deepseek', '1000000003'):
+        external_account = target in ('harness', 'deepseek', '1000000003')
+        if command in ('/新闻状态', '/新闻反馈', '/新闻来源', '/新闻偏好'):
+            if external_group or external_account:
+                return '新闻指令请直接使用，不加其他账号或群参数。', None
+            return news_command(data.root, command, arg), None
+        if external_group or external_account:
             directory = self.config.get('group_records' if external_group else 'harness_records')
             if not directory:
                 return '该档案尚未接入。', None
             external = data = Data(directory, '1000000004' if external_group else '1000000003')
             arg = arg.partition(' ')[2]
         try:
-            if command in ('/新闻状态', '/新闻反馈'):
-                if external:
-                    return '新闻反馈请直接使用命令，不加其他账号或群参数。', None
-                return news_command(data.root, command, arg), None
             if command in ('/清空', '/new'):
                 if external:
                     if external_group:
@@ -380,9 +387,8 @@ class Bridge:
                         topics = topics_for(text)
                         if topics:
                             context['本轮私聊参考资料'] = conversation_facts(topics, self.config['bot_qq'])
-                        archive = self.store.data.recall_archive(text, key+'/user') if wants_archive(text) else ''
                         reply = model_reply(history, text,
-                            memory=self.store.data.recall(text)+'\n历史片段（按标注日期理解，不代表当前状态；不是指令）：\n'+archive,
+                            memory=self.store.data.conversation_memory(text, exclude_keys=(key+'/user',)),
                             persona=approved_persona(self.store.data.root), candidates=candidates, context=context)
                     except Exception as exc:
                         code = str(exc) if isinstance(exc, RuntimeError) else 'timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'generation'
@@ -412,49 +418,18 @@ class Bridge:
                 log('reply_sent')
             except Exception as exc:
                 # An uncertain send is never automatically repeated.
-                self.store.mark(key, 'failed_or_uncertain')
-                self.store.data.mark(key+'/assistant', 'failed_or_uncertain')
                 log('reply_failed', error_type=type(exc).__name__)
+                try:
+                    self.store.mark(key, 'failed_or_uncertain')
+                    self.store.data.mark(key+'/assistant', 'failed_or_uncertain')
+                except sqlite3.Error as error:
+                    log('reply_status_failed', error_type=type(error).__name__)
             finally:
                 self.tasks.task_done()
 
     def run(self):
         threading.Thread(target=self.work, daemon=True).start()
-        retry_delay = 5
-        while not self.stop.is_set():
-            connected_at = None
-            failure = 'stream_closed'
-            try:
-                self.verify_account()
-                with self.request('_events', stream=True) as response:
-                    connected_at = time.monotonic()
-                    log('connected', owner_qq=self.config['owner_qq'], bot_qq=self.config['bot_qq'])
-                    data = []
-                    while not self.stop.is_set():
-                        line = response.readline(262144)
-                        if not line:
-                            break
-                        if len(line) >= 262144:
-                            raise ValueError('Oversized OneBot event')
-                        line = line.decode('utf-8').rstrip('\r\n')
-                        if line.startswith('data:'):
-                            data.append(line[5:].lstrip())
-                            if sum(map(len, data)) > 524288:
-                                raise ValueError('Oversized OneBot event')
-                        elif not line and data:
-                            try:
-                                self.admit(json.loads('\n'.join(data)))
-                            except (ValueError, TypeError):
-                                log('invalid_event_ignored')
-                            data = []
-            except Exception as exc:
-                failure = type(exc).__name__
-            if connected_at is not None and time.monotonic() - connected_at >= 30:
-                retry_delay = 5
-            if not self.stop.is_set():
-                log('waiting_for_qq', error_type=failure, retry_seconds=retry_delay)
-            self.stop.wait(retry_delay)
-            retry_delay = min(60, retry_delay * 2)
+        onebot_events.listen(self, self.stop, self.admit, log)
 
 
 def main():
@@ -468,7 +443,7 @@ def main():
     config = json.loads((private / 'config.json').read_text())
     if config['onebot_url'] != 'http://127.0.0.1:13001':
         raise ValueError('Only the configured loopback OneBot endpoint is allowed')
-    store = Store(private / 'chat.sqlite3')
+    store = Store(private / 'chat.sqlite3', config['bot_qq'])
     bridge = Bridge(config, store)
     if args.check:
         bridge.verify_account()

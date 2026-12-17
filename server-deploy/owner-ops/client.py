@@ -8,7 +8,10 @@ def call(request):
         connection.settimeout(10)
         connection.connect('/run/qq-owner-ops/control.sock')
         connection.sendall((json.dumps(request, ensure_ascii=False) + '\n').encode())
-        data = connection.makefile('rb').readline(65536)
+        with connection.makefile('rb') as reader:
+            data = reader.readline(65537)
+    if len(data) > 65536 or not data.endswith(b'\n'):
+        raise ConnectionError('任务回执不完整')
     result = json.loads(data)
     if not result['ok']:
         raise RuntimeError(result['error'])
@@ -28,5 +31,7 @@ def private_command(text, key, owner):
     try:
         job = call(request)
         return f"服务器任务 {job['id']}\n状态：{job['status']}\n{job['result']}"
-    except Exception as error:
-        return '服务器任务未执行：' + str(error)
+    except RuntimeError as error:
+        return '任务服务返回：' + str(error)
+    except (OSError, ValueError, KeyError, TypeError):
+        return '未确认服务器任务结果，请先查询任务状态，避免重复提交。'

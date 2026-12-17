@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 import bridge
+import onebot_events
 
 
 class IdleSseTest(unittest.TestCase):
@@ -35,9 +36,10 @@ class IdleSseTest(unittest.TestCase):
                               'onebot_token': 'test-only'}
                     client = bridge.Bridge(config, store)
                     with client.request('_events', stream=True) as response:
-                        self.assertEqual(response.readline(), b'data: {"test":"after-idle"}\n')
+                        self.assertEqual(list(onebot_events.events(response, client.stop, self.fail)),
+                                         [{'test': 'after-idle'}])
                 finally:
-                    store.db.close()
+                    store.close()
         finally:
             server.shutdown()
             server.server_close()

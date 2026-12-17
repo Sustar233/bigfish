@@ -9,6 +9,7 @@ from smallc_health_notice import notify
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict('sys.modules', {'reconnect_push': Mock()}))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         mock = patch('smallc_health_notice.PENDING', Path(temp.name)/'offer')

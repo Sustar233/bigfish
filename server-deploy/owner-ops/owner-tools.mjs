@@ -9,10 +9,33 @@ export function authorize(exec){
 export function callBroker(args,exec,provider='codex'){
  const origin=authorize(exec);
  return new Promise((resolve,reject)=>{
-  const s=net.createConnection('/run/qq-owner-ops/control.sock');let data='';
-  s.setTimeout(10000,()=>s.destroy(Error('任务接口超时')));
+  const s=net.createConnection('/run/qq-owner-ops/control.sock');
+  const chunks=[];
+  let size=0, complete=false;
+  const timeout=setTimeout(()=>s.destroy(Error('任务接口超时，未确认结果，请先查询再决定是否重试。')),10000);
+  s.on('close',()=>{
+   clearTimeout(timeout);
+   if(!complete)reject(Error('任务回执不完整，未确认结果，请先查询再决定是否重试。'));
+  });
   s.on('connect',()=>s.write(JSON.stringify({...args,provider,owner:'1000000001',channel:'private',origin})+'\n'));
-  s.on('data',d=>{data+=d;if(data.length>65536)return s.destroy(Error('结果过大'));if(data.includes('\n')){s.end();try{const r=JSON.parse(data.split('\n')[0]);if(!r.ok)reject(Error(r.error));else resolve(r.job);}catch(e){reject(e);}}});
+  s.on('data',chunk=>{
+   if(complete)return;
+   const end=chunk.indexOf(10);
+   const part=end<0?chunk:chunk.subarray(0,end+1);
+   size+=part.length;
+   if(size>65536)return s.destroy(Error('任务回执过大，未确认结果。'));
+   chunks.push(part);
+   if(end<0)return;
+   complete=true;
+   s.destroy();
+   try{
+    const response=JSON.parse(Buffer.concat(chunks,size).toString('utf8'));
+    if(!response.ok)reject(Error(response.error));
+    else resolve(response.job);
+   }catch{
+    reject(Error('任务回执格式异常，未确认结果。'));
+   }
+  });
   s.on('error',reject);
  });
 }
