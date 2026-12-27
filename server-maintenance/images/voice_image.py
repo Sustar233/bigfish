@@ -14,6 +14,9 @@ def voice_image_command(text, key, bot, image_count=0, message_id=None):
     from image_commands import parse, image_command
     normalized = normalize_voice(text)
     intent = parse(normalized, image_count)
-    if not normalized or intent is None or intent[0] == 'cancel':
+    if not normalized or intent is None:
         return None
+    if intent[0] == 'cancel':
+        # None would send the transcript through the normal text command router.
+        return '取消画单请直接发文字「/取消生图 画单号」，避免语音识别出错。'
     return image_command(normalized, key, bot, image_count=image_count, message_id=message_id)

@@ -128,7 +128,10 @@ export function createPrivateRouter({ broker, loginIntent, login, imageIntent = 
             return false;
         }
         const text = opening ? (opening[1] || '').trim() : raw;
-        if (imageIntent(text)) {
+        const drawing = imageIntent(text);
+        if (drawing?.action === 'cancel' && event.voiceTranscript)
+            return reply('取消画单请直接发文字「/取消生图 画单号」，避免语音识别出错。');
+        if (drawing) {
             const result = await image({...event, text, media: [], segments: [{type: 'text', data: {text}}]}, ctx);
             if (result !== null) return reply(result);
         }

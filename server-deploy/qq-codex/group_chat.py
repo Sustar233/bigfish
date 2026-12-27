@@ -238,8 +238,6 @@ class Room:
         self.data.record(key, 'user', text, occurred=occurred,
             payload={'group_id': GROUP, 'sender': OWNER, 'mentions': mentions}, source='qq-group')
         cmd = text.strip().strip('。！!').lower()
-        if handle_group_qzone(self, key, text, mentions, OWNER, GROUP, ACCOUNTS, PRIVATE):
-            return True
         if cmd in ('暂停群聊', '/暂停群聊', '先别聊了', '你们先别聊了'):
             self.invalidate(pause=True)
             self.notice('好，先安静。有事说“继续群聊”就行。')
@@ -247,6 +245,11 @@ class Room:
         if cmd in ('继续群聊', '/继续群聊'):
             self.control.set('paused', '0')
             self.notice('在，继续。')
+            return True
+        if not self.active(epoch):
+            self.data.mark(key, 'not_queued_paused')
+            return True
+        if handle_group_qzone(self, key, text, mentions, OWNER, GROUP, ACCOUNTS, PRIVATE):
             return True
         if cmd in ('/群帮助', '/群状态'):
             self.notice('不用@，普通群聊大肥鱼优先接话，小c按原节奏参与；点名时由被点名的一位回复。连续消息合并处理，每次最多两条，机器人消息不续开新轮。暂停群聊／继续群聊 可切换。合计上限6次/分钟、60次/小时、300次/滚动24小时；/空间点赞 或“你们给我最新一条说说点赞”可让两位点赞，点名则只由对应账号执行；/空间状态 查看结果；档案与记忆管理请私聊Codex。当前'+('暂停中。' if self.control.get('paused') == '1' else '开启。'))

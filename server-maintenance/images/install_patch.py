@@ -15,40 +15,47 @@ PLUGIN = Path('/home/ubuntu/.dsh/profiles/web/node_modules/dsh-onebot-qq/lib')
 METER = Path('/home/ubuntu/server-maintenance/usage/usage_meter.py')
 
 
+def patch_bridge(source):
+    if 'from image_commands import image_command' in source:
+        return source
+    command = '    def command(self, text, key):\n'
+    usage = "sys.path.insert(0, '/home/ubuntu/server-maintenance/usage')"
+    if source.count(command) != 1 or source.count(usage) != 1:
+        raise ValueError('Unexpected private image command location')
+    source = source.replace(command, command +
+        "        from image_commands import image_command\n"
+        "        image_reply = image_command(text, key, str(self.config['bot_qq']))\n"
+        "        if image_reply is not None:\n"
+        "            return image_reply, None\n")
+    source = source.replace(usage, usage + "\nsys.path.insert(0, '/home/ubuntu/server-maintenance/images')")
+    return source.replace("/清空：新话题，保留档案",
+        "生图：描述\\n/生图状态\\n/取消生图 画单号\\n/清空：新话题，保留档案")
+
+
+def patch_harness(source):
+    if "from './codex-image.js'" in source:
+        if 'handleImageInbound(inbound,' not in source:
+            raise ValueError('Review the legacy image handler before upgrading')
+        return source
+    anchor = '        // Route commands before media/quote expansion.'
+    if source.count(anchor) != 1:
+        raise ValueError('Unexpected Harness image command location')
+    seam = '''        const imageReply = await handleImageInbound(inbound, this.ctx.selfId());
+        if (imageReply !== null) {
+            await this.ctx.sendToChat(chatId, imageReply);
+            return;
+        }
+'''
+    return ("import { handleImageInbound } from './codex-image.js';\n"
+            + source.replace(anchor, seam + anchor))
+
+
 def main():
     originals = {p: p.read_bytes() for p in (BRIDGE, PLUGIN / 'inbound.js', METER)}
     updates = {p: raw.decode() for p, raw in originals.items()}
-    if 'from image_commands import image_command' not in updates[BRIDGE]:
-        anchor = '    def command(self, text, key):\n'
-        assert updates[BRIDGE].count(anchor) == 1
-        updates[BRIDGE] = updates[BRIDGE].replace(anchor, anchor +
-            "        from image_commands import image_command\n"
-            "        image_reply = image_command(text, key, str(self.config['bot_qq']))\n"
-            "        if image_reply is not None:\n"
-            "            return image_reply, None\n")
-        anchor = "sys.path.insert(0, '/home/ubuntu/server-maintenance/usage')"
-        assert updates[BRIDGE].count(anchor) == 1
-        updates[BRIDGE] = updates[BRIDGE].replace(anchor, anchor +
-            "\nsys.path.insert(0, '/home/ubuntu/server-maintenance/images')")
-        updates[BRIDGE] = updates[BRIDGE].replace("/清空：新话题，保留档案", "生图：描述（一次一张）\\n/生图状态\\n/清空：新话题，保留档案")
+    updates[BRIDGE] = patch_bridge(updates[BRIDGE])
     inbound = PLUGIN / 'inbound.js'
-    if "from './codex-image.js'" not in updates[inbound]:
-        updates[inbound] = "import { codexImageCommand } from './codex-image.js';\n" + updates[inbound]
-        anchor = '        // Route commands before media/quote expansion.'
-        assert updates[inbound].count(anchor) == 1
-        seam = '''        // Explicit owner-only private image jobs bypass the DeepSeek model.
-        if (kind === 'private' && userId === '1000000001'
-            && this.ctx.selfId() === '1000000003' && inbound.messageId !== undefined
-            && inbound.media.length === 0 && inbound.replyId === undefined && inbound.forwardId === undefined) {
-            const reply = await codexImageCommand(inbound.text,
-                `${inbound.time}/${inbound.messageId}`, '1000000003');
-            if (reply !== null) {
-                await this.ctx.sendToChat(chatId, reply);
-                return;
-            }
-        }
-'''
-        updates[inbound] = updates[inbound].replace(anchor, seam + anchor)
+    updates[inbound] = patch_harness(updates[inbound])
     if "'qq_image_generation'" not in updates[METER]:
         anchor = 'PROJECTS = {\n'
         assert updates[METER].count(anchor) == 1
@@ -57,6 +64,8 @@ def main():
     ast.parse(updates[METER])
     subprocess.run(['/home/ubuntu/.local/node/bin/node', '--input-type=module', '--check'],
         input=updates[inbound], text=True, capture_output=True, check=True)
+    clients = {PLUGIN/name: (ROOT/name).read_bytes() for name in
+               ('codex-image.js','image_intents.json','response-phrases.js','response_phrases.json')}
     backup = PRIVATE / ('backup-' + datetime.now().strftime('%Y%m%d-%H%M%S'))
     backup.mkdir(mode=0o700)
     report = {}
@@ -66,7 +75,11 @@ def main():
         if body != originals[p].decode():
             p.write_text(body)
         report[str(p)] = hashlib.sha256(p.read_bytes()).hexdigest()
-    shutil.copy2(ROOT / 'codex-image.js', PLUGIN / 'codex-image.js')
+    for path, data in clients.items():
+        if path.exists():
+            shutil.copy2(path, backup/path.name)
+        path.write_bytes(data)
+        report[str(path)] = hashlib.sha256(data).hexdigest()
     token = PRIVATE / 'client-token'
     if not token.exists():
         token.write_text(secrets.token_urlsafe(48))

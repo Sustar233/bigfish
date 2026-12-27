@@ -2,8 +2,8 @@ from datetime import datetime
 import tempfile
 from pathlib import Path
 import unittest
-from unittest.mock import patch
-from reminders import Store, TZ, authorize, next_time
+from unittest.mock import Mock, patch
+from reminders import OneBot, Store, TZ, authorize, next_time
 from reminder_client import parse
 
 
@@ -41,6 +41,19 @@ class RemindersTest(unittest.TestCase):
         self.create();transport=Transport()
         self.store.tick(transport,self.now+11);self.store.tick(transport,self.now+12)
         self.assertEqual(transport.messages,[('smallc','喝水')])
+    def test_delivery_consumes_the_same_checked_client_once(self):
+        self.create()
+        transport = OneBot({'codex':'1000000002','harness':'1000000003'})
+        client = Mock()
+        with patch.dict('sys.modules', qq_notify=Mock(QQ=client)):
+            client.return_value.ready.return_value = True
+            client.return_value.send.return_value = {'message_id':123}
+            self.store.tick(transport,self.now+11)
+            client.assert_called_once_with('codex',expected=('1000000001','1000000002'))
+            client.return_value.send.assert_called_once_with('喝水')
+            for bot in ('smallc','harness'):
+                with self.assertRaises(RuntimeError):
+                    transport.send(bot, '重复发送')
     def test_offline_pending_then_recovery(self):
         self.create();t=Transport(False);self.store.tick(t,self.now+11)
         self.assertFalse(t.messages)

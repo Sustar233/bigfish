@@ -30,7 +30,8 @@ export async function handleVoiceImageInbound(inbound, selfId, call, dependencie
     const text = normalizeVoice((caption ? caption + '\n' : '') + transcript);
     const count = inbound.media.filter(ref => ref.kind === 'image').length;
     const intent = parseImageCommand(text, count);
-    if (!intent || intent.action === 'cancel') return null;
+    if (!intent) return null;
+    if (intent.action === 'cancel') return '取消画单请直接发文字「/取消生图 画单号」，避免语音识别出错。';
     return (dependencies.dispatch ?? codexImageCommand)(text, `${inbound.time}/${inbound.messageId}`,
         selfId, count, inbound.messageId);
 }

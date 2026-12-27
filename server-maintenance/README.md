@@ -18,7 +18,7 @@ systemctl --failed --no-pager
 systemctl list-timers --all --no-pager
 ```
 
-常驻服务的 `active/running` 只代表进程存在；QQ 要额外检查 `online/good`。定时任务在两次执行间 `inactive/dead` 正常，应看最近 `Result`、`ExecMainStatus` 与 timer 的下次时间。
+常驻服务的 `active/running` 只代表进程存在。仓库版 `status.py` 一次读取所有单元的状态，再核对两号 OneBot 的在线状态与实际身份。账号不符标为 `wrong_account`，读取失败标为 `unknown`。定时任务在两次执行间 `inactive/dead` 正常，应看最近 `Result`、`ExecMainStatus` 与 timer 的下次时间。按需启动的服务还要看相应 socket 或 path 单元。
 
 ## 功能速查
 
@@ -27,10 +27,15 @@ systemctl list-timers --all --no-pager
 | 小 C QQ 私聊 | `/home/ubuntu/qq-codex` | `qq-account`、`qq-chat`，常驻 | Codex，ChatGPT 登录额度 |
 | DeepSeek QQ、网页后台 | `/home/ubuntu/qq-dsh`、`/home/ubuntu/.dsh` | `qq-dsh-account`、`deepseek-harness`，常驻 | Harness 现有 DeepSeek 配置 |
 | 固定三人群聊 | `/home/ubuntu/qq-group` | `qq-group`，本人触发 | 双方各自模型配置 |
+| 本人任务 | `/home/ubuntu/qq-owner-ops` | `qq-owner-ops` | 按任务选择 Codex 或 Harness |
+| 两号提醒 | `/home/ubuntu/qq-reminders` | `qq-reminders` | 程序调度，按账号隔离 |
+| 绘图和好友接入 | `/home/ubuntu/server-maintenance/images` | `qq-image-generation` | Codex 绘图，好友对话按角色配置 |
+| 重连补发 | `/home/ubuntu/server-maintenance/recovery` | `qq-reconnect-catchup.path` 触发同名服务 | 复用业务队列 |
+| 私聊语音 | `/opt/cosyvoice-feiyu` 和 `/opt/cosyvoice-xiaoc` | 两个同名 socket 按需启动 | CosyVoice |
 | 世界新闻快报/简报 | `/home/ubuntu/server-maintenance/news` | 每15分钟；21:00简报 | 有候选时调用 Codex，每天最多10次调用尝试 |
 | 人民币金价提醒 | `/home/ubuntu/gold-watch` | `gold-price-watch.timer`，每小时整点 | 不调用模型 |
 | 双语知乎日报 | `/home/ubuntu/dailyZhihu` | `zhihu-daily.timer`，每天08:00 | Codex，ChatGPT 登录额度；SMTP投递 |
-| QQ 档案维护、健康检查 | `/home/ubuntu/qq-memory` | `qq-maintenance.timer`，每2分钟 | 普通程序 |
+| QQ 档案维护、健康检查 | `/home/ubuntu/qq-memory` | `qq-maintenance.timer`，仓库模板每10分钟 | 模型异常时可做恢复检查 |
 | QQ 加密备份 | `/home/ubuntu/qq-memory/backups` | `qq-backup.timer`，每天03:30 | 普通程序 |
 | 出站代理 | `/home/ubuntu/.config/codex-proxy` | `codex-proxy`，常驻 | 本机 Xray，127.0.0.1:17891 |
 | 网页入口/认证 | `/etc/caddy`、Harness配置目录 | `caddy`、`dsh-auth-caddy` | 不调用模型 |
@@ -96,7 +101,8 @@ sudo systemctl restart qq-group
 - 普通重大快报要求至少两个独立原始报道方，并观察到真实联网交叉核实调用。转述同一通讯稿不算独立来源。
 - 达到规则的重大地震可按USGS官方记录直接提醒；不推断伤亡或海啸。
 - 本地每天重大快报最多3件；更正优先。同一事件合并，通常至少间隔6小时且存在实质性进展才再次通知。
-- 每晚21:00简报，目标5–8件；依据不足时不凑数、不发空简报。21点调度重叠时，后续15分钟检查会补做当晚简报。
+- 每晚21:00简报，目标5–8件。依据不足时不凑数、不发空简报。仅在快报和简报都启用时，21:00 至 23:00 的快报轮询可以补做遗漏的晚报。
+- 快报开关同时控制更正。简报独立控制。发送与重连补发都会重新读取开关，暂停的队列项目保留到过期。无法确认定时器状态时停止本轮操作。
 - 23:00–08:00免打扰；仍采集，次日合并仍有效的待发送消息。队列18小时过期，过时内容不补发。
 - Codex每日最多10次编辑调用尝试（包括失败），快报预留2次额度供晚报；不自动切换付费API。
 - 断网、源故障、模型失败、无重大新闻分别记录。QQ发送结果不确定时保留状态，不自动重发。
@@ -156,7 +162,7 @@ systemctl list-timers zhihu-daily.timer
 
 - 自动维护入口：`/home/ubuntu/qq-codex/bridge/qq_maintenance.py`；维护根 `/home/ubuntu/qq-memory`。
 - QQ加密备份：`/home/ubuntu/qq-memory/backups/*.qqbak`；恢复需要对应解密私钥。不要用公开加密钥代替恢复私钥。
-- 新功能数据库另有状态/防重复记录；升级前用 SQLite backup 创建一致性快照，不直接复制活跃WAL数据库主文件。
+- 新版可同时备份群聊、提醒、新闻、天气与金价状态。SQLite 快照包括 WAL 中已提交的事务。检查清单、范围和恢复限制见 [验证备份](../server-deploy/QQ-ARCHITECTURE.md#验证备份)。
 - 小 C 时间/搜索升级备份：`/home/ubuntu/qq-codex/bridge/.private/backup-time-search-20261116-163306`。
 - 日报修复备份：`/home/ubuntu/dailyZhihu/.private/repair-20261116-112211`。
 - 代码更新先暂存测试，再替换；QQ聊天桥更新前检查是否有生成/发送中的消息。
@@ -184,7 +190,7 @@ Codex and QQ maintenance scope / quota query: `CODEX-MAINTENANCE.md`.
 
 小c长沙天气：每天北京时间06:00，关注08:30–10:00及18:00–19:00通勤降水、气温和空气模型估算。详见 weather/README.md。所有文字、语音和主动通知采用口语化人设，见 weather/CHAT-STYLE-OVERRIDE.md。
 
-选择性代理和计费备线见 [network/README.md](network/README.md)。默认直连，必要域名才走备线，原线路恢复自动切回。每日备线保护阈值为 1 GiB，状态见 `network/status.json`。
+选择性代理和计费备线见 [network/README.md](network/README.md)。仓库模板中 `network/policy.json` 的 `daily_backup_limit_bytes` 为 0，表示停用备线。线上实际配置和状态以服务器策略文件及 `network/status.json` 为准。
 2026-11-18新闻表达优化：内部N编号仅用于后台定位，日常快报不显示；使用口语摘要，可自然询问刚才那条新闻的来源或说这条新闻少推这类。旧编号查询仍兼容。
 
 

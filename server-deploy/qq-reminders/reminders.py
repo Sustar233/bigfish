@@ -214,6 +214,7 @@ class Store:
 class OneBot:
     def __init__(self, bots):
         self.bots = bots
+        self.checked = {}
 
     def client(self, bot):
         from qq_notify import QQ
@@ -221,13 +222,18 @@ class OneBot:
         return QQ(label, expected=(OWNER, self.bots[label]))
 
     def online(self, bot):
-        return self.client(bot).ready()
+        self.checked.pop(bot, None)
+        client = self.client(bot)
+        if not client.ready():
+            return False
+        self.checked[bot] = client
+        return True
 
     def send(self, bot, message):
-        result = self.client(bot).send(message)
-        if not result.get('message_id'):
-            raise RuntimeError('Missing send receipt')
-        return result['message_id']
+        client = self.checked.pop(bot, None)
+        if client is None:
+            raise RuntimeError('Missing account check')
+        return client.send(message)['message_id']
 
 
 class Handler(socketserver.StreamRequestHandler):

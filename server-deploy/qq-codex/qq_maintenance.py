@@ -2,7 +2,6 @@
 import argparse
 import base64
 import ctypes
-import gzip
 import hashlib
 import io
 import json
@@ -10,7 +9,6 @@ import os
 import re
 from pathlib import Path
 import smtplib
-import sqlite3
 import ssl
 import subprocess
 import tarfile
@@ -139,16 +137,11 @@ def mail(subject, body):
 
 def onebot_health(label, account):
     try:
-        status = api(label, 'get_status')
-        if status.get('online') is not True:
-            return 'offline'
-        if status.get('good') is not True:
-            return 'degraded'
-        if str(api(label, 'get_login_info').get('user_id')) != str(account):
-            return 'account_mismatch'
+        from qq_notify import QQ
+        client = QQ(label, expected=(OWNER, account), timeout=3)
+        return client.readiness().removeprefix('qq_')
     except Exception:
         return 'unavailable'
-    return 'ready'
 
 
 def health():
@@ -237,16 +230,16 @@ def backup():
                 archive.add(temp/name, arcname=name, recursive=False)
         data = encrypt(buffer.getvalue(), (ROOT/'backup-public.pem').read_bytes())
     path = out/(datetime.now(TZ).strftime('%Y%m%d-%H%M%S-%f')+'.qqbak')
-    with tempfile.NamedTemporaryFile(dir=out, delete=False) as staging:
-        pending = Path(staging.name)
-        try:
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=out, delete=False) as staging:
+            pending = Path(staging.name)
             staging.write(data)
             staging.flush()
             os.fsync(staging.fileno())
-            staging.close()
-            pending.replace(path)
-        finally:
-            staging.close()
+        pending.replace(path)
+    finally:
+        if pending is not None:
             pending.unlink(missing_ok=True)
     print(json.dumps({'event':'encrypted_backup_saved','file':path.name,'bytes':len(data),
                       'included':len(report['files']), 'absent':report['absent'], 'failed':report['failed']}))
@@ -258,16 +251,30 @@ def backup():
     return path
 
 
-if __name__ == '__main__':
-    os.umask(0o077)
+def main(argv=None):
+    global OWNER, ACCOUNTS
+    parser = argparse.ArgumentParser()
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--backup', action='store_true')
+    modes.add_argument('--collect-only', action='store_true')
+    args = parser.parse_args(argv)
+    # Snapshot existing stores only. Importing a session here can recreate a missing
+    # archive and would make a backup depend on readable, valid login credentials.
+    if args.backup:
+        backup()
+        return
     from qq_notify import identities
     OWNER, bots = identities()
     ACCOUNTS = {label: (bots[label], directory, config)
                 for label, (_, directory, config) in ACCOUNTS.items()}
     ROOT.mkdir(mode=0o700,exist_ok=True)
-    parser=argparse.ArgumentParser();parser.add_argument('--backup',action='store_true');parser.add_argument('--collect-only',action='store_true');args=parser.parse_args()
-    collect_harness()
-    if args.backup:
-        backup()
-    elif not args.collect_only:
-        health()
+    try:
+        collect_harness()
+    finally:
+        if not args.collect_only:
+            health()
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    main()

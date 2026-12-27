@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+import sys
 from unittest.mock import Mock, patch
 import standby as app
 
@@ -47,9 +48,29 @@ class StandbyTests(unittest.TestCase):
 
     def test_simple_chat_has_no_model_call(self):
         self.state.health(False,2)
-        with patch.object(app.subprocess,'Popen',side_effect=AssertionError('no subprocess')):
+        with patch('subprocess.Popen',side_effect=AssertionError('no subprocess')):
             for text in ['你好','我好累','小c什么时候回来','你是谁']:
                 self.assertIsInstance(app.reply_if_active(text,'harness',self.state),str)
+
+    def test_check_waits_for_probe_and_cannot_clear_a_new_failure(self):
+        self.state.failed('quota')
+        self.state.put(probe_after=0)
+        def ready(command, **kwargs):
+            self.assertEqual(kwargs['timeout'], 60)
+            Path(command[command.index('--output-last-message')+1]).write_text('READY')
+            self.state.put(model_out='network', model_since=42)
+            return Mock(returncode=0)
+        meter = Mock()
+        meter.run_metered.side_effect = ready
+        with patch.object(sys,'path',list(sys.path)), patch.dict(sys.modules, usage_meter=meter):
+            worker = app.launch_probe(self.state)
+            self.assertFalse(worker.daemon)
+            worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+            meter.run_metered.assert_called_once()
+            self.assertEqual(self.state.read()['model_out'], 'network')
+            self.assertTrue(app.probe(self.state))
+            self.assertIsNone(app.mode(self.state))
 
     def test_database_failure_is_restricted_rather_than_falling_through_to_tools(self):
         broken=Mock();broken.read.side_effect=OSError('unavailable')

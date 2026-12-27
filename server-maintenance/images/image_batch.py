@@ -19,9 +19,29 @@ def order_rows(db, bot, order):
     """Use the stored batch keys, including older rows. Do not renumber failed images."""
     keys = [f'\x00batch/{order}/{i}' for i in range(1, MAX_IMAGES)]
     slots = ','.join('?' for _ in keys)
-    return db.execute(f"""SELECT id,status,updated,event_key FROM jobs
-        WHERE bot=? AND (id=? OR event_key IN ({slots})) ORDER BY created""",
-        (bot, order, *keys)).fetchall()
+    # Separate lookups use the primary key and the (bot,event_key) unique index.
+    # A single OR with a common bot predicate scans the account's entire history.
+    return db.execute(f"""SELECT id,status,updated,event_key FROM (
+        SELECT id,status,updated,event_key,created FROM jobs WHERE id=? AND bot=?
+        UNION ALL
+        SELECT id,status,updated,event_key,created FROM jobs WHERE bot=? AND event_key IN ({slots})
+        ) ORDER BY created""", (order, bot, bot, *keys)).fetchall()
+
+
+def pending_orders(db, bot):
+    """Show active drawing orders before delivery issues, without exposing prompts."""
+    rows = db.execute("""SELECT id,event_key FROM jobs WHERE bot=?
+        AND status IN ('queued','generating','generated','sending','uncertain')
+        ORDER BY status IN ('queued','generating') DESC,updated DESC,created DESC LIMIT ?""",
+        (bot, MAX_IMAGES * MAX_ORDERS))
+    orders = {}
+    for ident, event in rows:
+        order = order_id(ident, event)
+        if order not in orders:
+            orders[order] = progress(order_rows(db, bot, order), order)
+            if len(orders) == MAX_ORDERS:
+                break
+    return list(orders.values())
 
 
 def progress(rows, order):

@@ -194,9 +194,12 @@ def start(service, api):
                                 answer='没找到那张图，把原图发我就能接着改。'
                             else:
                                 answer=phrase('busy' if str(exc)=='busy' else 'unavailable', bot+'/'+user)
-                    elif intent and intent[0]=='cancel' and quote is None and not voice:
-                        with drawings.queue_for(user) as img:
-                            answer=img.cancel(bot,intent[1])['reply']
+                    elif intent and intent[0]=='cancel':
+                        if not all(s.get('type') == 'text' for s in parts):
+                            answer='取消画单请单独发一条文字「/取消生图 画单号」。'
+                        else:
+                            with drawings.queue_for(user) as img:
+                                answer=img.cancel(bot,intent[1])['reply']
                     elif intent and intent[0]=='status':
                         with drawings.queue_for(user) as img:
                             job=img.latest(bot)

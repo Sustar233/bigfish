@@ -1,4 +1,6 @@
 import inspect
+import json
+import sys
 from pathlib import Path
 import queue
 import tempfile
@@ -12,6 +14,78 @@ import qq_maintenance as health
 
 
 class StandbyRoutes(unittest.TestCase):
+    @unittest.skipUnless('sync_health' in inspect.getsource(health.health),'requires assembled standby maintenance')
+    def test_harness_gate_precedes_voice_drawings_and_private_mode_in_both_orders(self):
+        import install_patch
+        import patch_standby
+        import patch_voice_image
+        from install import patched_sources
+        anchor = '        // Route commands before media/quote expansion.\n'
+        router = '        if (await routePrivateMode(inbound, this.ctx)) return;\n'
+        for order in (router + anchor, anchor + router):
+            plugin = '    async processInbound(inbound) {\n' + order + '    }\n'
+            plugin = patch_voice_image.patch_dafeiyu(install_patch.patch_harness(plugin))
+            plugin = patch_standby.harness(plugin)
+            small, plugin, room = patched_sources(inspect.getsource(bridge), plugin, inspect.getsource(group))
+            compile(small, 'assembled_bridge.py', 'exec')
+            compile(room, 'assembled_group.py', 'exec')
+            gate = plugin.index('const standbyReply')
+            self.assertLess(plugin.index("homePaused('"), gate)
+            self.assertEqual(plugin.count('routePrivateMode.recover('), 1)
+            for entry in (router, 'const voiceImageReply', 'const imageReply'):
+                self.assertLess(gate, plugin.index(entry))
+
+    @unittest.skipUnless('sync_health' in inspect.getsource(health.health),'requires assembled standby maintenance')
+    def test_verified_shortcut_resumes_qq_only_and_notifies_once(self):
+        import smallc_login
+        import smallc_health_notice
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'path', list(sys.path)), \
+                patch.object(sys, 'argv', ['smallc_login.py','--mode','verify','--wait','0']), \
+                patch.object(standby, 'STATE', Path(tmp)/'standby.db'), \
+                patch.object(smallc_login, 'Client') as client, patch('builtins.print') as output, \
+                patch('reconnect_push.heartbeat', return_value=True) as schedule:
+            client.return_value.config = {'bot_qq':'1000000002'}
+            client.return_value.state.return_value = {'status':'online','expected_account':True}
+            state = standby.State()
+            state.health(False, 2)
+            state.failed('quota')
+            smallc_login.main()
+            client.return_value.api.assert_not_called()
+            schedule.assert_called_once_with(True)
+            self.assertTrue(json.loads(output.call_args.args[0])['qq_standby_cleared'])
+            self.assertEqual(standby.mode(state),'model')
+            api = Mock(return_value={'message_id':1})
+            smallc_health_notice.notify(api,True,pending=Path(tmp)/'offer',owner='1000000001')
+            api.assert_called_once()
+            self.assertIn('继续值班',api.call_args.args[2]['message'][0]['data']['text'])
+
+    @unittest.skipUnless('group_reception' in inspect.getsource(group.Room.admit),'requires deployed standby room')
+    def test_group_owner_can_still_pause_and_resume_during_standby(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            room = group.Room(Path(tmp)/'room')
+            state = standby.State(Path(tmp)/'state.sqlite3')
+            state.health(False, 2)
+            room.notice = Mock()
+            room.send = Mock()
+            room.members_safe = Mock(return_value=True)
+            def admit(index, text):
+                return room.admit({'post_type':'message','message_type':'group','group_id':group.GROUP,
+                    'user_id':group.OWNER,'self_id':group.ACCOUNTS['harness'],'message_id':index,
+                    'time':1700000000+index,'message':[{'type':'text','data':{'text':text}}]})
+            try:
+                with patch.object(standby,'State',return_value=state), patch.object(group,'handle_group_qzone') as like:
+                    self.assertTrue(admit(1, '暂停群聊'))
+                    self.assertEqual(room.control.get('paused'), '1')
+                    self.assertTrue(admit(2, '/空间点赞'))
+                    room.send.assert_not_called()
+                    self.assertTrue(admit(3, '继续群聊'))
+                    self.assertEqual(room.control.get('paused'), '0')
+                    self.assertTrue(admit(4, '/空间点赞'))
+                    room.send.assert_called_once()
+                    like.assert_not_called()
+            finally:
+                room.close()
+
     @unittest.skipUnless('sync_health' in inspect.getsource(health.health),'requires deployed standby maintenance')
     def test_polling_and_group_voice_respect_qq_and_model_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:

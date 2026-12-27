@@ -40,9 +40,10 @@ config = replace_once(profile.read_text(), """          - id: qq-server-codex
           - id: qq-owner-tools
             name: /home/ubuntu/qq-dsh/codex-integration/owner-tools.mjs""", """          - id: qq-daily-tools
             name: /home/ubuntu/qq-dsh/codex-integration/daily-tools.mjs""")
-changes = {root / name: (src / name).read_bytes() for name in ('private-modes.mjs','daily-tools.mjs','gold-controls.mjs')}
+changes = {root / name: (src / name).read_bytes() for name in
+           ('owner-tools.mjs','private-modes.mjs','daily-tools.mjs','gold-controls.mjs')}
 changes.update({adapter:inbound.encode(), profile:config.encode()})
-subprocess.run([node, '--test', str(src/'test-private-modes.mjs')], check=True)
+subprocess.run([node, '--test', str(src/'test-owner-tools.mjs'), str(src/'test-private-modes.mjs')], check=True)
 for path in changes:
     if path.exists():
         shutil.copy2(path, backup/path.name)

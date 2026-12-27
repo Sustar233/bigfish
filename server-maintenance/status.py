@@ -1,41 +1,65 @@
 """Read-only server feature overview; never prints credentials or chat content."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
-import urllib.request
+import sys
 
 ROOT = Path(__file__).resolve().parent
+BRIDGE = ROOT.parent / 'server-deploy/qq-codex'
+sys.path.append(str(BRIDGE) if (BRIDGE/'qq_notify.py').is_file() else '/home/ubuntu/qq-codex/bridge')
+FIELDS = ('Id','LoadState','ActiveState','SubState','Result','ExecMainStatus','NextElapseUSecRealtime')
+
+
+def unit_status(features):
+    """Query systemd once, preserving the registry order even on incomplete results."""
+    units = list(dict.fromkeys(unit for feature in features for unit in feature['units']))
+    if not units:
+        return {}
+    try:
+        result = subprocess.run(['systemctl','show','--property='+','.join((*FIELDS,'Names')), *units],
+                                capture_output=True, text=True, timeout=12)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {unit: {'Id':unit,'error_type':type(exc).__name__} for unit in units}
+    found = {}
+    for block in result.stdout.split('\n\n'):
+        properties = dict(line.split('=',1) for line in block.splitlines() if '=' in line)
+        if not properties.get('Id'):
+            continue
+        for name in [properties['Id'], *properties.get('Names','').split()]:
+            found[name] = {field:properties[field] for field in FIELDS if field in properties}
+    return {unit: found.get(unit, {'Id':unit,'error_type':'NoUnitStatus'}) for unit in units}
+
+
+def accounts():
+    results = []
+    for key, label in [('codex','小c'), ('harness','DeepSeek')]:
+        try:
+            from qq_notify import QQ
+            state = QQ(key, timeout=3).login_state()
+            results.append({'name':label, 'status':state, 'online':state == 'online', 'good':state == 'online'})
+        except Exception as exc:
+            results.append({'name':label, 'status':'unknown', 'error_type':type(exc).__name__})
+    return results
 
 
 def main():
-    registry = json.loads((ROOT/'services.json').read_text())
+    registry = json.loads((ROOT/'services.json').read_text(encoding='utf-8'))
     result = {'server': registry['server'], 'timezone': registry['timezone'], 'features': []}
+    states = unit_status(registry['features'])
     for feature in registry['features']:
-        units = []
-        for unit in feature['units']:
-            r = subprocess.run(['systemctl','show',unit,'-p','Id','-p','LoadState','-p','ActiveState',
-                '-p','SubState','-p','Result','-p','ExecMainStatus','-p','NextElapseUSecRealtime'],capture_output=True,text=True)
-            units.append(dict(line.split('=',1) for line in r.stdout.splitlines() if '=' in line))
+        units = [states[unit] for unit in feature['units']]
         result['features'].append({'id':feature['id'],'name':feature['name'],'root':feature['root'],'units':units})
-    result['qq_accounts'] = []
-    for label,path,port in [
-        ('小c','/home/ubuntu/qq-codex/bridge/.private/config.json',13001),
-        ('DeepSeek','/home/ubuntu/qq-dsh/napcat-runtime/.private/bridge-config.json',13101)]:
-        try:
-            config=json.loads(Path(path).read_text())
-            request=urllib.request.Request(f'http://127.0.0.1:{port}/get_status',headers={'Authorization':'Bearer '+config['onebot_token']})
-            op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with op.open(request,timeout=6) as response: data=json.load(response).get('data',{})
-            result['qq_accounts'].append({'name':label,'online':data.get('online'),'good':data.get('good')})
-        except Exception as exc: result['qq_accounts'].append({'name':label,'error_type':type(exc).__name__})
+    result['qq_accounts'] = accounts()
     result['monitor_summary']={}
     for label,path in [('gold','/home/ubuntu/gold-watch/.private/state.sqlite3'),('news',str(ROOT/'news/.private/news.sqlite3'))]:
         try:
-            with sqlite3.connect('file:'+path+'?mode=ro',uri=True) as db:
-                data={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM state')}
             allowed=['last_check','last_error','zone'] if label=='gold' else ['last_collection','source_health','last_editor_failed','last_editor_error','last_digest_error']
-            result['monitor_summary'][label]={k:data[k] for k in allowed if k in data}
+            slots = ','.join('?' for _ in allowed)
+            with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+                rows = db.execute(f'SELECT key,value FROM state WHERE key IN ({slots})', allowed)
+                result['monitor_summary'][label] = {k:json.loads(v) for k,v in rows}
         except Exception as exc:result['monitor_summary'][label]={'error_type':type(exc).__name__}
     print(json.dumps(result,ensure_ascii=False,indent=2))
 

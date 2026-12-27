@@ -14,6 +14,16 @@ import control
 from install import patched_sources
 
 
+class AccountTests(unittest.TestCase):
+    def test_online_requires_a_verified_identity_and_keeps_the_two_results_separate(self):
+        with patch('qq_notify.QQ.request', side_effect=[{'online':True,'good':True},{'user_id':'1000000002'}]), \
+                patch('qq_notify.identities',return_value=('1000000001', {'harness':'1000000003'})), \
+                patch('qq_notify.config_for',return_value={'owner_qq':'1000000001','bot_qq':'1000000003'}), \
+                patch.object(app, 'load_login') as module:
+            module.return_value.Client.return_value.state.return_value = {'status':'online','expected_account':False}
+            self.assertEqual(app.accounts(), {'smallc':'unknown', 'harness':'wrong_account'})
+
+
 class SecurityTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

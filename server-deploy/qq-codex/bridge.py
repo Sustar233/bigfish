@@ -56,6 +56,8 @@ def parse_event(event, config):
     text = ''.join(x.get('data', {}).get('text', '') for x in message
                    if isinstance(x, dict) and x.get('type') == 'text'
                    and isinstance(x.get('data', {}).get('text'), str)).strip()
+    if text.startswith('/取消生图') and any(x.get('type') != 'text' for x in message):
+        return None
     mid = event.get('message_id')
     if not text or mid is None or not isinstance(event.get('time'), (int, float)):
         return None

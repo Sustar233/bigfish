@@ -5,6 +5,19 @@ const identity = () => ({owner:'1000000001',bot:'1000000003'});
 const selfId = () => identity().bot;
 const createPrivateRouter = options => newRouter({identity,consumeOffer:async()=>false,...options});
 
+test('a voice transcript cannot cancel an order through the private command router',async()=>{
+    const replies=[];
+    const text='/取消生图 0123456789abcdef';
+    const route=createPrivateRouter({
+        imageIntent:value=>value===text ? {action:'cancel'} : null,
+        image:async()=>assert.fail('unexpected cancellation'),
+    });
+    const event={kind:'private',userId:identity().owner,messageId:'7',text:'',
+        media:[{kind:'voice'}],segments:[{type:'record'}]};
+    assert.equal(await route(event,{selfId,call:async()=>({text}),sendToChat:async(_,s)=>replies.push(s)}),true);
+    assert.match(replies[0],/文字/);
+});
+
 test('owner preferences and smallc use daily handlers before memory, including speech',async()=>{
     const actions=[], replies=[];
     const route=createPrivateRouter({

@@ -2,6 +2,16 @@
 import ast
 
 
+def installed(source, *markers):
+    counts = [source.count(marker) for marker in markers]
+    if not any(counts):
+        return False
+    if not all(count == 1 for count in counts):
+        raise ValueError('incomplete or duplicate reconnect hook')
+    ast.parse(source)
+    return True
+
+
 def once(source, anchor, replacement):
     source=source.replace('\r\n','\n')
     if source.count(anchor)!=1:
@@ -10,6 +20,9 @@ def once(source, anchor, replacement):
 
 
 def weather(source):
+    if installed(source, "parser.add_argument('--catch-up'", 'if args.catch_up:',
+                 'result = catch_up(state, now, collect, WeatherQQ, deliver)'):
+        return source
     source=once(source,"    parser.add_argument('--status', action='store_true')\n",
         "    parser.add_argument('--status', action='store_true')\n    parser.add_argument('--catch-up', action='store_true')\n")
     anchor='            expired = state.expire_pending(now)\n'
@@ -23,6 +36,9 @@ def weather(source):
 
 
 def news(source):
+    if installed(source, "parser.add_argument('--flush-only'", 'elif args.flush_only:',
+                 'flush_recovery(state, config, flush)'):
+        return source
     source=once(source,'def flush(state, config, qq=None, now=None):','def flush(state, config, qq=None, now=None, kind=None):')
     anchor='WHERE status=\'pending\' AND not_before<=? ORDER BY CASE kind'
     source=once(source,anchor,"WHERE status='pending' AND not_before<=? AND (? IS NULL OR kind=?) ORDER BY CASE kind")
@@ -38,6 +54,8 @@ def news(source):
 
 
 def health(source):
+    if installed(source, 'from reconnect_push import heartbeat as recovery_heartbeat', 'recovery_heartbeat(online)'):
+        return source
     source=source.replace('\r\n','\n')
     anchor="        if label == 'codex':\n            from standby import sync_health\n            sync_health(online, failures)\n"
     hook=(
@@ -55,6 +73,8 @@ def health(source):
 
 
 def login(source):
+    if installed(source, 'from reconnect_push import heartbeat', "result['catchup_scheduled'] = heartbeat(True)"):
+        return source
     anchor="    result['checked_at'] = datetime.now().astimezone().isoformat()\n"
     source=once(source,anchor,
         "    if result.get('status') == 'online' and result.get('expected_account') is True:\n"

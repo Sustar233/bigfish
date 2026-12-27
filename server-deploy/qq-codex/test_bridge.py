@@ -32,6 +32,12 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.parse_event(event(message=msg), CONFIG)[1], '[CQ:at,qq=42]')
         self.assertIsNone(bridge.parse_event(event(message=msg[:1]), CONFIG))
 
+    def test_only_direct_text_can_cancel_a_drawing(self):
+        text = {'type':'text', 'data':{'text':'/取消生图 0123456789abcdef'}}
+        self.assertIsNotNone(bridge.parse_event(event(message=[text]), CONFIG))
+        for segment in ('reply','record','image','forward'):
+            self.assertIsNone(bridge.parse_event(event(message=[{'type':segment,'data':{}},text]), CONFIG))
+
     def test_duplicate_event_is_not_admitted_twice(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = bridge.Store(Path(tmp)/'state.db')

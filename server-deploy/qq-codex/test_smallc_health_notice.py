@@ -24,6 +24,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(args[0],'harness');self.assertEqual(args[2]['user_id'],1000000001)
         self.assertIn('二维码',args[2]['message'][0]['data']['text'])
         with self.assertRaises(RuntimeError):notify(Mock(return_value={}),False,owner=health.OWNER)
+
+    def test_session_import_error_does_not_suspend_account_checks(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(health,'ROOT',Path(tmp)), \
+                patch.object(health,'ACCOUNTS',health.ACCOUNTS.copy()), patch.object(health,'health') as poll, \
+                patch('qq_notify.identities',return_value=(health.OWNER,{'codex':'1000000002','harness':'1000000003'})), \
+                patch.object(health,'collect_harness',side_effect=OSError):
+            with self.assertRaises(OSError):
+                health.main([])
+            poll.assert_called_once()
+            with self.assertRaises(OSError):
+                health.main(['--collect-only'])
+            poll.assert_called_once()
     def run_health(self,folder,harness_ready=True,smallc_ready=False):
         def state(label,account):return 'ready' if (harness_ready if label=='harness' else smallc_ready) else 'unavailable'
         with patch.object(health,'ROOT',Path(folder)),patch.object(health,'onebot_health',side_effect=state),patch.object(health,'mail') as mail,patch.object(health,'api',return_value={'message_id':123}) as api,patch.object(health.subprocess,'check_output',return_value=''):

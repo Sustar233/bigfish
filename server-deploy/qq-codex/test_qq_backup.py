@@ -33,8 +33,11 @@ class BackupTests(unittest.TestCase):
     def test_missing_required_archive_is_not_created_or_reported_as_success(self):
         path = self.home/'codex/archive.sqlite3'
         path.unlink()
-        with self.assertRaises(sqlite3.Error):
-            maintenance.backup()
+        with patch.object(maintenance, 'collect_harness') as collect, patch('qq_notify.identities') as ids:
+            with self.assertRaises(sqlite3.Error):
+                maintenance.main(['--backup'])
+            collect.assert_not_called()
+            ids.assert_not_called()
         self.assertFalse(path.exists())
         self.assertEqual(list((self.root/'backups').iterdir()), [])
 

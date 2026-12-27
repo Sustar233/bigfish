@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 STATE = Path('/home/ubuntu/qq-codex/bridge/.private/records/standby.sqlite3')
@@ -52,8 +52,17 @@ class State:
         if category in ('quota', 'auth', 'network', 'timeout', 'generation'):
             self.put(model_out=category, model_since=time.time(), probe_after=time.time()+300)
 
-    def clear_model(self):
-        self.put(model_out=None)
+    def clear_model(self, *, since=None):
+        db = self.db()
+        try:
+            with db:
+                # A delayed probe cannot clear a more recent failure.
+                changed = db.execute("""UPDATE state SET value='null' WHERE key='model_out'
+                    AND (? IS NULL OR (SELECT value FROM state WHERE key='model_since')=?)""",
+                    (since, json.dumps(since)))
+                return changed.rowcount == 1
+        finally:
+            db.close()
 
     def reserve_probe(self, now=None):
         now = time.time() if now is None else now
@@ -127,14 +136,19 @@ def image_failure_message(bot, user, category):
 def launch_probe(state=None):
     state = state or State()
     if state.reserve_probe():
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--probe'],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True)
+        # The oneshot unit must stay alive until the bounded probe completes.
+        # Other health checks and reconnect handling can proceed in parallel.
+        worker = threading.Thread(target=probe, args=(state,), name='model-probe', daemon=False)
+        worker.start()
+        return worker
 
 
 def probe(state=None):
     state = state or State()
     try:
+        initial = state.read()
+        if initial.get('qq_out') or not initial.get('model_out'):
+            return False
         sys.path.insert(0, '/home/ubuntu/qq-codex/bridge')
         sys.path.insert(0, '/home/ubuntu/server-maintenance/usage')
         from usage_meter import run_metered
@@ -150,8 +164,7 @@ def probe(state=None):
             result = run_metered(command, project='system_verification', input='这是恢复检查。只回复 READY，不调用任何工具。',
                 cwd=tmp, text=True, capture_output=True, timeout=60)
             if result.returncode == 0 and output.is_file() and output.read_text().strip() == 'READY':
-                state.clear_model()
-                return True
+                return state.clear_model(since=initial.get('model_since'))
     except Exception:
         pass
     return False

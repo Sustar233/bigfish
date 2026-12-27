@@ -33,9 +33,12 @@ export async function handleImageInbound(inbound, selfId, authorize, dispatch = 
         .map(segment => segment.data.text).join('').trim() : inbound.text;
     const quoted = inbound.replyId != null && !count && !matches('negative',text) && !matches('analysis_first',text)
         && (matches('edit_action',text) || /按这张|照这张/u.test(text));
-    if (inbound.replyId != null && !quoted || !quoted && !parseImageCommand(text, count)) return null;
+    const parsed = parseImageCommand(text, count);
+    if (parsed?.action === 'cancel' && (inbound.voiceTranscript || inbound.replyId != null ||
+        inbound.segments?.some(s => s.type !== 'text'))) return null;
+    if (inbound.replyId != null && !quoted || !quoted && !parsed) return null;
     const config = authorize ?? JSON.parse(await readFile(ROOT + 'accounts.json', 'utf8'));
-    if (inbound.userId !== config.owner || config.accounts[selfId]?.port !== 13101) return null;
+    if (String(inbound.userId) !== String(config.owner) || config.accounts[selfId]?.port !== 13101) return null;
     const key = `${inbound.time}/${inbound.messageId}${inbound.commandPart ? '/' + inbound.commandPart : ''}`;
     if (quoted) return dispatch(text, key, selfId, count, inbound.messageId, inbound.replyId);
     return dispatch(text, key, selfId, count, inbound.messageId);

@@ -40,6 +40,13 @@ def maintenance(source):
 
 def harness(source):
     anchor='        if (await routePrivateMode(inbound, this.ctx)) return;'
+    if source.count(anchor) != 1:
+        raise ValueError('unexpected private router location')
+    # Some installations added the drawing adapters before the private router.
+    for earlier in ('        const voiceImageReply = await handleVoiceImageInbound(',
+                    '        const imageReply = await handleImageInbound('):
+        if earlier in source and source.index(earlier) < source.index(anchor):
+            anchor = earlier
     old=("        const standbyReply = await standbyPrivate(inbound, this.ctx.selfId());\n"
         "        if (standbyReply !== null) {\n"
         "            await this.ctx.sendToChat(chatId, standbyReply);\n"
@@ -60,7 +67,9 @@ def harness(source):
 
 
 def group(source):
-    anchor="        cmd = text.strip().strip('。！!').lower()\n"
+    anchor="        if handle_group_qzone(self, key, text, mentions, OWNER, GROUP, ACCOUNTS, PRIVATE):\n"
+    if source.index("        if cmd in ('继续群聊',") > source.index(anchor):
+        raise ValueError('group pause controls must precede the standby and Qzone gates')
     source=once(source,anchor,"        from standby import group_reception\n"
         "        if group_reception(self, key, text, ACCOUNTS, OWNER, GROUP, epoch=epoch):\n"
         "            return True\n"+anchor)

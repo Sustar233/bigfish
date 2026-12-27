@@ -1,6 +1,6 @@
 """Render the owner's private daily overview from existing local results."""
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 HOME = Path('/home/ubuntu')
 TZ = ZoneInfo('Asia/Shanghai')
+sys.path.append(str(Path(__file__).resolve().parents[2]/'server-maintenance/images'))
 
 
 def read_db(path):
@@ -60,21 +61,48 @@ def news(home, now):
     return f'{day} 晚报（{stamp:%m-%d %H:%M} 发出）' + ('\n' + ' · '.join(titles) if titles else '')
 
 
+def reminders(home, bot, now):
+    """Only the explicit private overview gets schedule metadata, never reminder text."""
+    from qq_notify import identities
+    _, bots = identities(home)
+    account = {bots['codex']: 'smallc', bots['harness']: 'harness'}.get(str(bot))
+    if account is None:
+        return '本账号未绑定提醒。'
+    now = now.astimezone(TZ)
+    end = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    with read_db(home/'qq-reminders/data/reminders.sqlite3') as db:
+        upcoming, next_at, due, sending, review = db.execute("""
+            SELECT count(CASE WHEN state='active' AND next_fire > :now AND next_fire < :end THEN 1 END),
+                   min(CASE WHEN state='active' AND next_fire > :now THEN next_fire END),
+                   count(CASE WHEN state='active' AND next_fire <= :now THEN 1 END),
+                   count(CASE WHEN state='sending' THEN 1 END),
+                   count(CASE WHEN state='needs_review' THEN 1 END)
+            FROM reminders WHERE bot=:bot AND state IN ('active','sending','needs_review')
+        """, {'bot': account, 'now': now.timestamp(), 'end': end.timestamp()}).fetchone()
+    parts = []
+    if upcoming:
+        parts.append(f'今天还有 {upcoming} 条')
+    if next_at is not None:
+        stamp = datetime.fromtimestamp(next_at, TZ)
+        parts.append('下一条 ' + stamp.strftime('%H:%M' if upcoming else '%m月%d日 %H:%M'))
+    for count, label in ((due,'到期待发'), (sending,'发送中'), (review,'送达待核对')):
+        if count:
+            parts.append(f'{count} 条{label}')
+    return '，'.join(parts) + '。发 /提醒列表 查看详情。' if parts else '本账号暂无待处理提醒。'
+
+
 def tasks(home, bot):
+    from image_batch import pending_orders
     path = home/'server-maintenance/images/.private/jobs.sqlite3'
     with read_db(path) as db:
-        rows = db.execute("""SELECT id,status,updated FROM jobs WHERE CAST(bot AS TEXT)=?
-                             AND status IN ('queued','generating','generated','sending','uncertain')
-                             ORDER BY updated DESC LIMIT 3""", (str(bot),)).fetchall()
-    labels = {'queued': '等待生成', 'generating': '生成中', 'generated': '待发图',
-              'sending': '正在发送', 'uncertain': '投递待核对'}
-    return '\n'.join(f'{datetime.fromtimestamp(at, TZ):%m-%d %H:%M} 绘图 {job[:6]} · {labels[state]}'
-                     for job,state,at in rows) or '这个账号没有待处理的绘图任务。'
+        db.execute('BEGIN')
+        orders = pending_orders(db, str(bot))
+    return '\n'.join(orders) or '这个账号没有待处理的绘图任务。'
 
 
 def latest_picture(home, bot):
     with read_db(home/'server-maintenance/images/.private/jobs.sqlite3') as db:
-        row = db.execute("""SELECT status,updated FROM jobs WHERE CAST(bot AS TEXT)=?
+        row = db.execute("""SELECT status,updated FROM jobs WHERE bot=?
                             ORDER BY updated DESC LIMIT 1""", (str(bot),)).fetchone()
     if not row:
         return '这个账号还没有绘图记录。'
@@ -130,11 +158,12 @@ def conversation_facts(topics, bot, home=HOME, now=None):
 def overview(bot, home=HOME, now=None):
     now = now or datetime.now(TZ)
     sections = [f'{now:%m月%d日 %H:%M} · 今日']
-    for title, reader, arg in [('长沙天气', weather, now), ('知乎精读', zhihu, now),
-                               ('最近新闻', news, now), ('待处理', tasks, bot)]:
+    for title, reader, args in [('本号提醒', reminders, (bot, now)), ('长沙天气', weather, (now,)),
+                                ('知乎精读', zhihu, (now,)), ('最近新闻', news, (now,)),
+                                ('待处理绘图', tasks, (bot,))]:
         try:
-            text = reader(home, arg)
-        except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error):
+            text = reader(home, *args)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, sqlite3.Error, ImportError):
             text = '暂时读不到记录。'
         sections.append(f'【{title}】{text}')
     return '\n\n'.join(sections)

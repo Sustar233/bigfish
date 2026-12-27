@@ -192,6 +192,9 @@ class Service:
                                ('source_message_id', 'TEXT'), ('inputs_json', 'TEXT')]:
                 if name not in columns:
                     db.execute('ALTER TABLE jobs ADD COLUMN ' + name + ' ' + spec)
+            db.execute('CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs(status,created)')
+            db.execute('CREATE INDEX IF NOT EXISTS jobs_bot_created ON jobs(bot,created)')
+            db.execute('CREATE INDEX IF NOT EXISTS jobs_bot_updated ON jobs(bot,updated)')
             db.execute("UPDATE jobs SET status='failed',error='interrupted' WHERE status='generating'")
             db.execute("UPDATE jobs SET status='uncertain',error='send_interrupted' WHERE status='sending'")
 

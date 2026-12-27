@@ -32,6 +32,40 @@
       "config": "/home/ubuntu/qq-group/.private/control.sqlite3"
     },
     {
+      "id": "owner-ops",
+      "name": "本人私聊任务",
+      "root": "/home/ubuntu/qq-owner-ops",
+      "units": ["qq-owner-ops.service"],
+      "docs": "../server-deploy/owner-ops/README.md"
+    },
+    {
+      "id": "reminders",
+      "name": "两号定时提醒",
+      "root": "/home/ubuntu/qq-reminders",
+      "units": ["qq-reminders.service"],
+      "docs": "../server-deploy/qq-reminders/README.md"
+    },
+    {
+      "id": "images",
+      "name": "QQ 绘图与好友接入",
+      "root": "/home/ubuntu/server-maintenance/images",
+      "units": ["qq-image-generation.service"],
+      "docs": "images/README.md"
+    },
+    {
+      "id": "recovery",
+      "name": "重连补发",
+      "root": "/home/ubuntu/server-maintenance/recovery",
+      "units": ["qq-reconnect-catchup.path", "qq-reconnect-catchup.service"],
+      "docs": "recovery/README.md"
+    },
+    {
+      "id": "voice",
+      "name": "私聊语音合成",
+      "root": "/opt/cosyvoice-feiyu",
+      "units": ["cosyvoice-feiyu.socket", "cosyvoice-feiyu.service", "cosyvoice-xiaoc.socket", "cosyvoice-xiaoc.service"]
+    },
+    {
       "id": "news",
       "name": "世界新闻提醒",
       "root": "/home/ubuntu/server-maintenance/news",

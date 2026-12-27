@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -20,9 +21,11 @@ class LoginTests(unittest.TestCase):
             self.assertEqual(client.state()['status'], expected)
 
     def test_only_verified_login_releases_qq_gate_and_preserves_model_outage(self):
+        self.enterContext(patch.object(sys, 'path', [str(Path(__file__).parent/'standby'), *sys.path]))
+        heartbeat = Mock(return_value=True)
+        self.enterContext(patch.dict(sys.modules, reconnect_push=Mock(heartbeat=heartbeat)))
         import standby
-        with tempfile.TemporaryDirectory() as tmp, patch.object(standby, 'STATE', Path(tmp)/'state.db'), \
-                patch('reconnect_push.heartbeat', return_value=True) as heartbeat:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(standby, 'STATE', Path(tmp)/'state.db'):
             state = standby.State()
             state.health(False, 2)
             state.failed('quota')

@@ -175,11 +175,14 @@ class GoldTests(unittest.TestCase):
         self.assertEqual(limits(folder),{'lower':'812.50','upper':'920'})
 
     def test_notification_destination_cannot_be_set_by_quote_content(self):
-        with patch.object(Path, 'read_text', return_value=json.dumps({
+        with patch('qq_notify.identities',return_value=('1000000001', {'codex':'1000000002'})), \
+                patch.object(Path, 'read_text', return_value=json.dumps({
             'owner_qq': '1000000001', 'bot_qq': '1000000002',
             'onebot_url': 'http://127.0.0.1:13001', 'onebot_token': 'test'})):
             qq = g.QQ()
-        with patch.object(qq, 'request', return_value={'message_id': 1}) as call:
+        with patch.object(qq, 'request', side_effect=[
+                {'online':True, 'good':True}, {'user_id':qq.bot}, {'message_id':1}]) as call:
+            self.assertTrue(qq.ready())
             qq.send('arbitrary quote text')
         self.assertEqual(call.call_args.args[0], 'send_private_msg')
         self.assertEqual(call.call_args.args[1]['user_id'], 1000000001)

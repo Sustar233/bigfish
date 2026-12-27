@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 import urllib.error
@@ -20,6 +21,8 @@ import urllib.request
 import control
 
 BASE = Path(__file__).resolve().parent
+BRIDGE = BASE.parent / 'qq-codex'
+sys.path.append(str(BRIDGE) if (BRIDGE/'qq_notify.py').is_file() else '/home/ubuntu/qq-codex/bridge')
 DATA = control.ROOT / 'data'
 ORIGIN = os.environ.get('HOME_ORIGIN', '')
 LOCAL = timezone(timedelta(hours=8))
@@ -85,18 +88,16 @@ def load_login():
 
 def accounts():
     result = {}
-    module = load_login()
     try:
-        result['smallc'] = module.Client().state()['status']
+        state = load_login().Client().state()
+        result['smallc'] = state['status']
+        if state['status'] == 'online' and state.get('expected_account') is not True:
+            result['smallc'] = 'unknown'
     except Exception:
         result['smallc'] = 'unknown'
     try:
-        client = module.Client()
-        token_path = Path('/home/ubuntu/qq-dsh/napcat-runtime/app/napcat/config/webui.json')
-        token = json.loads(token_path.read_text())['token']
-        auth = client.post('http://127.0.0.1:13180/api/auth/login', {'hash': hashlib.sha256((token + '.napcat').encode()).hexdigest()})
-        state = client.post('http://127.0.0.1:13180/api/QQLogin/CheckLoginStatus', {}, auth['data']['Credential'], timeout=2)
-        result['harness'] = 'online' if (state.get('data') or {}).get('isLogin') else 'offline'
+        from qq_notify import QQ
+        result['harness'] = QQ('harness', timeout=2).login_state()
     except Exception:
         result['harness'] = 'unknown'
     return result

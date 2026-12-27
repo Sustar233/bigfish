@@ -48,25 +48,31 @@ def owner_binding(config):
 
 
 class QQ:
-    def __init__(self, label='codex', *, expected=None):
+    def __init__(self, label='codex', *, expected=None, timeout=15):
+        if expected is None:
+            owner, bots = identities()
+            expected = (owner, bots[label])
         self.config = config_for(label)
         self.owner = self.config['owner_qq']
         self.bot = self.config['bot_qq']
-        if expected is not None and expected != (self.owner, self.bot):
+        if expected != (self.owner, self.bot):
             raise ValueError('QQ identity changed during service lifetime')
+        self.timeout = timeout
+        self._verified = False
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def request(self, action, payload):
         req = urllib.request.Request(self.config['onebot_url']+'/'+action,
             data=json.dumps(payload).encode(), headers={
                 'Authorization':'Bearer '+self.config['onebot_token'], 'Content-Type':'application/json'})
-        with self.opener.open(req, timeout=15) as response:
+        with self.opener.open(req, timeout=self.timeout) as response:
             result = json.loads(response.read(65536))
         if result.get('status') != 'ok' or result.get('retcode') != 0:
             raise ValueError('QQ operation was not confirmed')
         return result.get('data') or {}
 
     def readiness(self):
+        self._verified = False
         status = self.request('get_status', {})
         if status.get('online') is not True:
             return 'qq_offline'
@@ -74,14 +80,24 @@ class QQ:
             return 'qq_degraded'
         if str(self.request('get_login_info', {}).get('user_id')) != self.bot:
             return 'qq_account_mismatch'
+        self._verified = True
         return 'ready'
 
     def ready(self):
         return self.readiness() == 'ready'
 
+    def login_state(self):
+        return {'ready':'online', 'qq_offline':'offline', 'qq_degraded':'initializing',
+                'qq_account_mismatch':'wrong_account'}.get(self.readiness(), 'unknown')
+
     def send(self, text):
+        # Each send consumes a successful preflight, including on a lost receipt.
+        if not self._verified:
+            raise ValueError('QQ account is not verified for delivery')
+        self._verified = False
         reply = self.request('send_private_msg', {'user_id': int(self.owner), 'auto_escape': True,
             'message': [{'type': 'text', 'data': {'text': text}}]})
-        if reply.get('message_id') is None:
+        receipt = reply.get('message_id')
+        if type(receipt) not in (str, int) or not str(receipt).strip():
             raise ValueError('Missing QQ delivery receipt')
         return reply

@@ -23,6 +23,7 @@
 
 ## 运维与兼容
 
+- 本人私聊发送 `/今日`，可看当前账号下一条提醒的时间、到期待发与送达待核对的数量。提醒摘要不取正文，也不传给日常对话模型。待处理绘图按画单合并，最多展示四单，排队任务附带可复制的取消指令。
 - 私聊与群聊需要同时带上同目录的 onebot_events.py、chat_context.py、qq_data.py 和 news_commands.py。首次打开现有数据库时会给私聊事件时间、群聊轮次及调用时间增加索引。不会清空档案或重置额度。
 - 群聊只召回本群的档案和确认记忆。私聊双方及群聊使用各自的记录目录。私聊导出账号取自配置中的 bot_qq。
 - 新闻来源和反馈依据已投递记录。偏好仍由[共享偏好服务](../server-maintenance/news/PREFERENCES.md)维护。已确认线上 qq-chat 的有效配置包含偏好目录写权限。仓库中基础 qq-chat.service 没有列出该目录，重新搭建时需一并核对服务覆盖配置。
@@ -31,17 +32,40 @@
 
 ## 离线回归
 
-从仓库根目录运行，使用 Python 3.11 及以上版本和 Node.js 24。第一条命令含 31 秒的本机静默连接测试。第二条只在临时目录应用媒体补丁。
+从仓库根目录运行，使用 Python 3.11 及以上版本、Pillow、cryptography 和 Node.js 24。建议安装 tzdata。完整检查使用独立 Python 进程，避免未组装与组装后的同名模块相互影响。缺少依赖或跳过测试会返回非零退出码。
 
 ~~~sh
-python -B -X utf8 server-deploy/check_qq.py
-python -B -X utf8 server-deploy/check_qq.py --media
-node --test --test-isolation=none server-deploy/owner-ops/test-*.mjs server-deploy/qq-codex/test-*.mjs server-maintenance/images/test-*.mjs server-maintenance/standby/test-*.mjs server-maintenance/test-private-daily.mjs
+python -B -X utf8 server-deploy/check_qq.py --all
 ~~~
 
-Python 入口禁用真实模型进程和外网连接。Windows 下对单进程临时测试模拟 Linux 文件锁，缺时区库时使用 UTC+8。仍需在 Linux 验证跨进程锁、权限、服务重启及真实 QQ 收发。测试日志中的模拟断线、合成失败等事件用于检查失败路径。
+| 单组参数 | 范围 |
+|---|---|
+| 无参数 | 聊天桥、群聊、记忆、任务、投递和加密备份。含约 31 秒的本机静默连接测试 |
+| `--media` | 在临时副本组装媒体处理 |
+| `--integrated` | 在临时副本组合绘图、语音、接待、登录及重连。用模拟插件入口检查大肥鱼分发顺序 |
+| `--services` | 提醒、小家、金价、新闻、天气、图片、接待、补发、登录与运维检查 |
+
+单组可加 `--strict` 拒绝跳过。Python 测试子进程禁用真实模型进程和外网连接。Windows 下对单进程临时测试模拟 Linux 文件锁，缺时区库时使用 UTC+8。仍需在 Linux 验证跨进程锁、权限、服务重启及真实 QQ 收发。测试日志中的模拟断线、合成失败等事件用于检查失败路径。
+
+## 部署前核对
+
+本节记录仓库代码的依赖关系。更新前先比对运行副本和 systemd 覆盖配置，保留私密目录、插件已有接线及回滚副本。历史安装器有实际写入和重启操作，离线回归不会执行它们。
+
+1. 将 `qq_notify.py` 和 `qq_backup.py` 与 `qq_maintenance.py` 放在同一桥接目录。金价、天气、新闻、提醒、任务服务、群聊和小家会从桥接目录加载共享模块。两份私密配置必须指向各自的回环端口、同一个主人和两个不同的机器人。群号、邮件收件人和历史脚本中的示例值仍需在受控副本中核对。
+2. 同步 `owner-tools.mjs`、`private-modes.mjs`、`daily-tools.mjs` 及对应测试。保留已接入的提醒、日常查询和重登模块。大肥鱼先检查暂停状态和临时接待，再进入工作模式、语音或绘图。群聊的暂停与继续控制放在空间操作之前。
+3. 聊天桥中同时核对 `standby.py`、`reconnect_push.py`、`smallc_health_notice.py`。快捷脚本和大肥鱼重登入口使用同版 `smallc_login.py`。网页版登录保留只读权限，登录后的接待状态由巡检更新。核对补发路径单元和 [各业务接线](../server-maintenance/recovery/README.md)。
+4. 绘图服务和好友线程依赖 `image_batch.py` 与桥接目录的 `onebot_events.py`。两端指令解析、语音入口、规则和回复文件一起更新。核对图像服务私密账号表与实际桥接配置。`today.py` 也会从绘图目录加载 `image_batch.py`。服务首次打开旧队列时为状态、创建时间和更新时间建索引。
+5. 上线前在隔离副本执行完整回归，另外核对实际插件导入、服务读写权限及双号身份。已有待发送、发送中或结果未知的项目按原回执处理，恢复测试不向 QQ 重放。
+
+## 验证备份
+
+每天的备份只读取已经归档的数据。大肥鱼会话以最近一次成功归档为准。两个主档案缺失或损坏时停止备份。其他来源缺失写入 `absent`，存在但读取失败写入 `failed`，后者会保留原备份并报错。归档范围及文件名以 [qq_backup.py](qq-codex/qq_backup.py) 为准。
+
+在受控目录中用已有私钥解密新版备份后，运行 `python -B server-deploy/qq-codex/qq_backup.py /path/to/decrypted.tar.gz`。程序核对文件清单、大小、SHA-256 和 SQLite 完整性，逐库使用临时文件，不覆盖线上库。应另行核对缺失来源、提醒及投递回执。旧版无清单的备份仍按原方式核验。
 
 ## 本地性能抽查
+
+本次在 Windows、Python 3.12 和内存 SQLite 中放入同账号 2 万条已发送记录和 1 个 32 张画单。预热后各测七组，每组查询 15 次，取每组平均单次耗时的中位数。旧查询为 3.286 毫秒，按主键与批次键分别查询后为 0.072 毫秒，32 条结果及顺序一致。仅测查单，未计入建索引、模型生成或 QQ 投递时间。
 
 2026-12-17 在同一台 Windows 电脑、Python 3.12 和临时 SQLite 数据库上，与 3447a55 比较。预热后取七组平均单次耗时的中位数，建库和建索引时间不计入。
 

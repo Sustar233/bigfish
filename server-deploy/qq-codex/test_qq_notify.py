@@ -36,11 +36,20 @@ class NotificationTests(unittest.TestCase):
         with patch.object(notify, 'config_for', return_value=cfg):
             with self.assertRaises(ValueError):
                 notify.QQ(expected=(cfg['owner_qq'], '1000000003'))
-            client = notify.QQ()
+            with self.assertRaises(ValueError):
+                notify.QQ()  # both configs unexpectedly identify the same bot
+            client = notify.QQ(expected=(cfg['owner_qq'], cfg['bot_qq']))
         with patch.object(client, 'request', side_effect=[
-                {'online':True, 'good':True}, {'user_id':'1000000003'}, {}]) as request:
+                {'online':True, 'good':True}, {'user_id':'1000000003'},
+                {'online':True, 'good':True}, {'user_id':cfg['bot_qq']}, {}]) as request:
             self.assertFalse(client.ready())
+            with self.assertRaisesRegex(ValueError, 'verified'):
+                client.send('test')
+            self.assertEqual(request.call_count, 2)
+            self.assertTrue(client.ready())
             with self.assertRaisesRegex(ValueError, 'receipt'):
                 client.send('test')
+            with self.assertRaisesRegex(ValueError, 'verified'):
+                client.send('test')
             self.assertEqual(request.call_args.args[1]['user_id'], 1000000001)
-            self.assertEqual(request.call_count, 3)
+            self.assertEqual(request.call_count, 5)

@@ -19,6 +19,8 @@ for (const change of [{kind:'group'},{userId:'stranger'},{replyId:'quote'},{forw
     assert.equal(await handleVoiceImageInbound({...inbound,...change},'bot',call,{authorize,dispatch}),null);
 }
 assert.equal(nativeCalls,1);
+assert.match(await handleVoiceImageInbound(inbound,'bot',async()=>({text:'/取消生图 0123456789abcdef'}),
+    {authorize,dispatch}), /文字/);
 for (const text of ['今天好累','不要生图，先聊天','你会生图吗？','我想了解生图怎么用']) {
     assert.equal(await handleVoiceImageInbound(inbound,'bot',async()=>({text}),{authorize,dispatch}),null);
 }
