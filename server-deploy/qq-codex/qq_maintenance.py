@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import smtplib
 import sqlite3
@@ -15,12 +16,12 @@ import subprocess
 import tarfile
 import tempfile
 import time
-import urllib.request
 from email.message import EmailMessage
 from qq_data import Data, TZ
 from datetime import datetime
 
 ROOT = Path('/home/ubuntu/qq-memory')
+OWNER = None
 ACCOUNTS = {'codex': ('1000000002', Path('/home/ubuntu/qq-codex/bridge/.private/records'),
                        Path('/home/ubuntu/qq-codex/bridge/.private/config.json')),
             'harness': ('1000000003', Path('/home/ubuntu/qq-dsh/records'),
@@ -28,14 +29,8 @@ ACCOUNTS = {'codex': ('1000000002', Path('/home/ubuntu/qq-codex/bridge/.private/
 
 
 def api(label, action, body=None):
-    cfg = json.loads(ACCOUNTS[label][2].read_text())
-    req = urllib.request.Request(cfg['onebot_url']+'/'+action, data=json.dumps(body or {}).encode(),
-        headers={'Authorization':'Bearer '+cfg['onebot_token'], 'Content-Type':'application/json'})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=8) as response:
-        result = json.load(response)
-    if result.get('status') != 'ok':
-        raise RuntimeError('OneBot request failed')
-    return result.get('data')
+    from qq_notify import QQ
+    return QQ(label, expected=(OWNER, ACCOUNTS[label][0])).request(action, body or {})
 
 
 def frames(content, start=0):
@@ -87,7 +82,8 @@ def collect_harness():
     try:
         root = Path('/home/ubuntu/.dsh/sessions/--home-ubuntu-qq-dsh-workspace--')
         for path in root.rglob('session.v4.jsonl.zstd'):
-            if 'onebot-private-1000000001' not in str(path):
+            if not any(re.fullmatch('onebot-private-'+OWNER+r'(?:-[A-Za-z0-9_-]+)?', part)
+                       for part in path.relative_to(root).parts):
                 continue
             marker = 'source:'+str(path)
             stamp = str(path.stat().st_mtime_ns)
@@ -192,7 +188,7 @@ def health():
             try:
                 if label == 'codex':
                     from smallc_health_notice import notify
-                    notify(api, online)
+                    notify(api, online, owner=OWNER)
                     entry['offer_sent'] = not online
                 else:
                     mail(f'[QQ 助手{"已恢复" if online else "离线"}] {label} {account}',
@@ -230,47 +226,44 @@ def encrypt(payload, public_pem):
 
 
 def backup():
+    from qq_backup import collect, MANIFEST
     out = ROOT/'backups';out.mkdir(mode=0o700,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='qq-backup-') as temporary:
         temp = Path(temporary)
-        for label, (account, directory, _) in ACCOUNTS.items():
-            store = Data(directory, account)
-            try:
-                store.snapshot(temp/(label+'.sqlite3'))
-                for name in ('USER_MEMORY.md','persona.md','persona-approved.json'):
-                    src = directory/name
-                    if src.exists():
-                        (temp/(label+'-'+name)).write_bytes(src.read_bytes())
-            finally:
-                store.close()
-        group_root=Path('/home/ubuntu/qq-group/records')
-        if (group_root/'archive.sqlite3').exists():
-            store=Data(group_root,'1000000004')
-            try:
-                store.snapshot(temp/'group.sqlite3')
-                if (group_root/'USER_MEMORY.md').exists():
-                    (temp/'group-USER_MEMORY.md').write_bytes((group_root/'USER_MEMORY.md').read_bytes())
-            finally:store.close()
-            control=Path('/home/ubuntu/qq-group/.private/control.sqlite3')
-            if control.exists():
-                import sqlite3
-                with sqlite3.connect(control) as src,sqlite3.connect(temp/'group-control.sqlite3') as dst:
-                    src.backup(dst)
+        report = collect(temp, ROOT.parent, ACCOUNTS)
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer,mode='w:gz') as archive:
-            for path in temp.iterdir():
-                archive.add(path,arcname=path.name)
+            for name in [*report['files'], MANIFEST]:
+                archive.add(temp/name, arcname=name, recursive=False)
         data = encrypt(buffer.getvalue(), (ROOT/'backup-public.pem').read_bytes())
-    path = out/(datetime.now(TZ).strftime('%Y%m%d-%H%M%S')+'.qqbak')
-    path.write_bytes(data);path.chmod(0o600)
+    path = out/(datetime.now(TZ).strftime('%Y%m%d-%H%M%S-%f')+'.qqbak')
+    with tempfile.NamedTemporaryFile(dir=out, delete=False) as staging:
+        pending = Path(staging.name)
+        try:
+            staging.write(data)
+            staging.flush()
+            os.fsync(staging.fileno())
+            staging.close()
+            pending.replace(path)
+        finally:
+            staging.close()
+            pending.unlink(missing_ok=True)
+    print(json.dumps({'event':'encrypted_backup_saved','file':path.name,'bytes':len(data),
+                      'included':len(report['files']), 'absent':report['absent'], 'failed':report['failed']}))
+    if report['failed']:
+        raise RuntimeError('Partial QQ backup. Existing backups retained.')
     for old in out.glob('*.qqbak'):
         if old.stat().st_mtime<time.time()-30*86400:
             old.unlink()
-    print(json.dumps({'event':'encrypted_backup_saved','file':path.name,'bytes':len(data)}))
+    return path
 
 
 if __name__ == '__main__':
     os.umask(0o077)
+    from qq_notify import identities
+    OWNER, bots = identities()
+    ACCOUNTS = {label: (bots[label], directory, config)
+                for label, (_, directory, config) in ACCOUNTS.items()}
     ROOT.mkdir(mode=0o700,exist_ok=True)
     parser=argparse.ArgumentParser();parser.add_argument('--backup',action='store_true');parser.add_argument('--collect-only',action='store_true');args=parser.parse_args()
     collect_harness()

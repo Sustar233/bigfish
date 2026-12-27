@@ -41,9 +41,12 @@ class Client:
         try:
             result = self.post(self.config['onebot_url'] + '/get_status', {}, self.config['onebot_token'], timeout=2)
             status = result.get('data') or {}
-            if result.get('retcode') == 0 and status.get('online') and status.get('good'):
+            if result.get('retcode') == 0 and status.get('online') is True and status.get('good') is True:
                 info = self.post(self.config['onebot_url'] + '/get_login_info', {}, self.config['onebot_token'], timeout=2)
-                correct = str((info.get('data') or {}).get('user_id')) == str(self.config['bot_qq'])
+                account = (info.get('data') or {}).get('user_id')
+                if info.get('retcode') != 0 or not account:
+                    return {'status': 'initializing'}
+                correct = str(account) == str(self.config['bot_qq'])
                 return {'status': 'online' if correct else 'wrong_account', 'expected_account': correct}
         except Exception:
             pass
@@ -103,7 +106,28 @@ def verify(client, wait):
         time.sleep(2)
 
 
+def after_login(result):
+    """Only a verified OneBot session may release the QQ gate or schedule catch-up."""
+    if result.get('status') != 'online' or result.get('expected_account') is not True:
+        return
+    try:
+        from standby import State
+        state = State()
+        if state.read().get('qq_out'):
+            state.health(True, 0)
+            result['qq_standby_cleared'] = True
+    except Exception as exc:
+        result['standby_error_type'] = type(exc).__name__
+    try:
+        from reconnect_push import heartbeat
+        result['catchup_scheduled'] = heartbeat(True)
+    except Exception as exc:
+        result['catchup_error_type'] = type(exc).__name__
+
+
 def main():
+    import sys
+    sys.path.insert(0, '/home/ubuntu/qq-codex/bridge')
     parser = argparse.ArgumentParser()
     parser.add_argument('--mode', choices=('prepare', 'verify'), default='prepare')
     parser.add_argument('--wait', type=int, choices=range(0, 46), default=15)
@@ -114,14 +138,7 @@ def main():
         result['expected_qq'] = str(client.config['bot_qq'])
     except Exception as exc:
         result = {'status': 'unavailable', 'error_type': type(exc).__name__}
-    if result.get('status') == 'online' and result.get('expected_account') is True:
-        try:
-            import sys
-            sys.path.insert(0, '/home/ubuntu/qq-codex/bridge')
-            from reconnect_push import heartbeat
-            result['catchup_scheduled'] = heartbeat(True)
-        except Exception as exc:
-            result['catchup_error_type'] = type(exc).__name__
+    after_login(result)
     result['checked_at'] = datetime.now().astimezone().isoformat()
     print(json.dumps(result))
 

@@ -80,7 +80,7 @@ def latest_picture(home, bot):
         return '这个账号还没有绘图记录。'
     labels = {'queued': '排队中', 'generating': '正在画', 'generated': '已画好，等着发送',
               'sending': '正在发图', 'sent': '已发图', 'sent_relayed': '已转发',
-              'failed': '没有完成', 'uncertain': '已尝试发送，送达情况待确认'}
+              'failed': '没有完成', 'cancelled': '已取消', 'uncertain': '已尝试发送，送达情况待确认'}
     return f'本账号最近更新的一张图（{datetime.fromtimestamp(row[1], TZ):%m-%d %H:%M}）：{labels.get(row[0], "进度待确认")}。'
 
 

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import {handleSmallcLogin,loginText,loginIntent,registerSmallcLogin} from './smallc-relogin.mjs';
+import {handleSmallcLogin as handle,loginText,loginIntent,registerSmallcLogin as register} from './smallc-relogin.mjs';
+const identity=()=>({owner:'1000000001',bot:'1000000003'});
+const handleSmallcLogin=(event,bot,call,deps)=>handle(event,bot,call,{identity,...deps});
+const registerSmallcLogin=(ctx,defineTool,authorize,deps)=>register(ctx,defineTool,authorize,{identity,...deps});
 for(const text of ['帮小c重新登录一下','小c又掉了，帮忙弄一下','给小c换一张登录二维码','小c重新登上去吧','帮我拿个小c的新码','小c登录码失效了','麻烦你把小c登回来','重登'])assert.equal(loginIntent(text),'prepare',text);
 for(const text of ['我扫好了','小c已经扫码完成了','检查小c登录','小c在不在线','小c恢复了吗','看看小c登录状态'])assert.equal(loginIntent(text,{recent:true}),'verify',text);
 for(const text of ['码过期了','换个新码吧','刚才的二维码不能用了'])assert.equal(loginIntent(text,{recent:true}),'prepare',text);

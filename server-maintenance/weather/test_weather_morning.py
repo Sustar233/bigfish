@@ -147,10 +147,11 @@ class WeatherTests(unittest.TestCase):
 
     def test_qq_preflight_reasons(self):
         qq = object.__new__(w.WeatherQQ)
+        qq.bot = '1000000002'
         for status, identity, reason in [
-                ({'online': False}, w.BOT, 'qq_offline'), ({'online': True}, w.BOT, 'qq_degraded'),
+                ({'online': False}, qq.bot, 'qq_offline'), ({'online': True}, qq.bot, 'qq_degraded'),
                 ({'online': True, 'good': True}, 'wrong', 'qq_account_mismatch'),
-                ({'online': True, 'good': True}, w.BOT, 'ready')]:
+                ({'online': True, 'good': True}, qq.bot, 'ready')]:
             qq.request = Mock(side_effect=[status, {'user_id': identity}])
             self.assertEqual(qq.readiness(), reason)
 

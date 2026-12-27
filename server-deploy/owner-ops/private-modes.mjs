@@ -3,7 +3,7 @@ import {goldReply, parseGold} from './gold-controls.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 const exec = promisify(execFile);
-const owner = '1000000001';
+import { ownerIdentity } from './owner-tools.mjs';
 const capabilities = '可以呀。你说 root，我就知道你想让我操作服务器。我能查磁盘、进程和服务日志，也能让服务器上的 Codex 或 Harness 修改已授权项目、跑测试，再按任务编号查结果或取消任务。';
 const topics = [['国际政治',/国际政治|外交/],['战争安全',/战争|军事|战事/],['全球经济',/经济|财经|金融/],['灾害卫生',/灾害|卫生|疫情/],['科技科学',/科技|科学|人工智能/],['中国及周边',/中国及周边|中国周边/]];
 async function newsReply(action,topic) {
@@ -52,7 +52,11 @@ function serverWork(text) {
 
 // One instance per live adapter. A process restart always starts in chat mode.
 export function createPrivateRouter({ broker, loginIntent, login, imageIntent = () => false, image = async () => null,
-    consumeOffer = consumeLoginOffer, news = newsReply, now = Date.now }) {
+    consumeOffer = consumeLoginOffer, news = newsReply, now = Date.now, identity = ownerIdentity }) {
+    const {owner, bot} = identity();
+    function ownerPrivate(event, ctx) {
+        return event.kind === 'private' && String(event.userId) === owner && String(ctx.selfId()) === bot;
+    }
     let expires = 0;
     let lastJob;
     let preferenceUntil = 0;
@@ -65,8 +69,8 @@ export function createPrivateRouter({ broker, loginIntent, login, imageIntent = 
             serverWork(text) || management.test(text));
     }
 
-    return async function route(event, ctx) {
-        if (event.kind !== 'private' || String(event.userId) !== owner) return false;
+    async function route(event, ctx) {
+        if (!ownerPrivate(event, ctx)) return false;
         const reply = async text => { await ctx.sendToChat(event.chatId, text); return true; };
         let plain = event.replyId == null && event.forwardId == null &&
             !event.media?.length && (!event.segments || event.segments.every(s => s.type === 'text'));
@@ -191,7 +195,23 @@ export function createPrivateRouter({ broker, loginIntent, login, imageIntent = 
         }
         lastJob = job.id;
         return reply('任务 ' + job.id + '（' + job.status + '）\n' + job.result);
+    }
+    // Restricted path used by the standby gate. Never dispatch to chat, tools or work mode.
+    route.recover = async (event, ctx) => {
+        if (!ownerPrivate(event, ctx) || !event.messageId || event.forwardId != null ||
+            event.media?.length || event.segments?.some(s => s.type !== 'text' && s.type !== 'reply')) return false;
+        const text = String(event.text ?? '').trim();
+        if (!text) return false;
+        expires = preferenceUntil = 0;
+        const offered = await consumeOffer(text);
+        if (offered && agreesToLogin(text)) return login({...event, text:'重登小c'}, ctx);
+        if (event.replyId != null || event.segments?.some(s => s.type !== 'text') ||
+            sequence.test(text) || taskWords.test(text) || /绘图|生图|画图|提醒|新闻|工作模式|root/iu.test(text)) return false;
+        const request = loginTextFor(text);
+        if (!['prepare','verify'].includes(loginIntent(request))) return false;
+        return login({...event, text:request}, ctx);
     };
+    return route;
 }
 
 const offerFile='/home/ubuntu/qq-codex/bridge/.private/records/smallc-relogin-offer';

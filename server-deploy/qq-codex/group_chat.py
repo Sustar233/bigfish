@@ -23,7 +23,7 @@ ACCOUNTS = {'codex': '1000000002', 'harness': '1000000003'}
 PRIVATE = {'codex': Path('/home/ubuntu/qq-codex/bridge/.private/records'),
            'harness': Path('/home/ubuntu/qq-dsh/records')}
 ROOT = Path('/home/ubuntu/qq-group')
-RULES = '''这是用户新授权的固定三人QQ群，成员只有用户1000000001、小c和大肥鱼。
+RULES = '''这是用户授权的固定三人QQ群，成员只有用户、小c和大肥鱼。
 你可以与另一个AI有限接话，这是私聊人设中不主动联系另一号规则在本群的明确例外；不得在群外联系。
 只写你自己的聊天回复，不替别人说话，不写角色标签和舞台动作。日常通常一两句，10–70字，语气自然；正事按需展开。
 对搭档的观点可以赞同、轻巧吐槽或补充，不重复用户问题和搭档整段话，不写分析报告，不强行追问。
@@ -467,6 +467,9 @@ class Room:
 
 
 def main():
+    global OWNER, ACCOUNTS
+    from qq_notify import identities
+    OWNER, ACCOUNTS = identities()
     os.umask(0o077)
     room=Room()
     configs={'codex':Path('/home/ubuntu/qq-codex/bridge/.private/config.json'),

@@ -13,8 +13,8 @@ STATE = Path('/home/ubuntu/qq-codex/bridge/.private/records/standby.sqlite3')
 
 
 class State:
-    def __init__(self, path=STATE):
-        self.path = Path(path)
+    def __init__(self, path=None):
+        self.path = STATE if path is None else Path(path)
 
     def db(self):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -72,7 +72,9 @@ class State:
 
 def mode(state):
     data = state.read()
-    return None if data.get('qq_out') else 'model' if data.get('model_out') else None
+    if data.get('qq_out'):
+        return 'qq'
+    return 'model' if data.get('model_out') else None
 
 
 def reception(text, actor, reason):
@@ -162,12 +164,18 @@ def sync_health(online, failures):
         launch_probe(state)
 
 
-def group_reception(room, key, text, accounts, owner, group, state=None):
+def group_reception(room, key, text, accounts, owner, group, state=None, *, epoch=None):
     state = state or State()
-    reason = mode(state)
+    try:
+        reason = mode(state)
+    except (OSError, sqlite3.Error, ValueError):
+        # Do not fall through to tools or guess which account is available.
+        return True
     if not reason:
         return False
-    if room.control.get('paused') == '1' or not room.members_safe():
+    if epoch is None:
+        epoch = room.control.get('epoch')
+    if not room.active(epoch) or not room.members_safe():
         return True
     label = 'harness' if reason == 'qq' else 'codex'
     call = room.control.reserve(key, label)
@@ -179,7 +187,7 @@ def group_reception(room, key, text, accounts, owner, group, state=None):
     try:
         room.data.record(event_key, 'assistant', reply, status='generated', source='qq-standby',
             payload={'group_id':group,'speaker':'大肥鱼（临时值班）','sender':accounts[label]})
-        room.send(label, reply)
+        room.send(label, reply, epoch=epoch)
         room.data.mark(event_key, 'sent')
         room.control.mark(call, 'sent')
     except Exception:
@@ -203,8 +211,9 @@ def main():
         text = json.loads(raw).get('text', '')
         if not isinstance(text, str):
             raise ValueError('invalid_text')
-        reply = reply_if_active(text, args.actor)
-        print(json.dumps({'active': reply is not None, 'reply': reply}, ensure_ascii=False))
+        reason = mode(State())
+        reply = reception(text, args.actor, reason) if reason else None
+        print(json.dumps({'active': bool(reason), 'mode': reason, 'reply': reply}, ensure_ascii=False))
     except Exception:
         print(json.dumps({'active': True, 'reply': '现在先由大肥鱼值班，功能先不开，等小c回来再说吧。'}, ensure_ascii=False))
 

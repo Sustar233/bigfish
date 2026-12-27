@@ -11,7 +11,7 @@ style=bridge.with_name('chat_style.md')
 backup=ROOT/('backup-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
 backup.mkdir(mode=0o700)
 s=bridge.read_text();t=tools.read_text()
-anchor="        if str(self.config.get('owner_qq')) == '1000000001':\n"
+anchor="        if owner_binding(self.config):\n"
 if s.count(anchor)!=1 or 'from reminder_client import private_command as reminder_command' in s:
     raise RuntimeError('Private entry changed or already installed')
 new=s.replace(anchor,anchor+'''            from reminder_client import private_command as reminder_command

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -17,9 +18,9 @@ ROOT = Path(__file__).resolve().parent
 TZ = timezone(timedelta(hours=8), 'Asia/Shanghai')
 SOURCE = 'https://www.sge.com.cn/sjzx/yshqbg'
 MOBILE_SOURCE = 'https://www.sge.com.cn/h5_sjzx/yshq'
-ONEBOT_CONFIG = Path('/home/ubuntu/qq-codex/bridge/.private/config.json')
-OWNER = '1000000001'
-BOT = '1000000002'
+BRIDGE = ROOT.parent/'server-deploy/qq-codex'
+sys.path.insert(0, str(BRIDGE) if BRIDGE.is_dir() else '/home/ubuntu/qq-codex/bridge')
+from qq_notify import QQ
 
 
 def now_text():
@@ -239,34 +240,6 @@ class State:
         with self.db:
             self.put('last_check', now_text())
             self.put('last_error', reason)
-
-
-class QQ:
-    def __init__(self):
-        config = json.loads(ONEBOT_CONFIG.read_text())
-        if str(config['owner_qq']) != OWNER or str(config['bot_qq']) != BOT or config['onebot_url'] != 'http://127.0.0.1:13001':
-            raise ValueError('Unexpected QQ identity or endpoint')
-        self.config = config
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    def request(self, action, payload):
-        req = urllib.request.Request(self.config['onebot_url']+'/'+action,
-            data=json.dumps(payload).encode(), headers={
-                'Authorization': 'Bearer '+self.config['onebot_token'], 'Content-Type': 'application/json'})
-        with self.opener.open(req, timeout=15) as response:
-            result = json.loads(response.read(65536))
-        if result.get('status') != 'ok' or result.get('retcode') != 0:
-            raise ValueError('QQ operation was not confirmed')
-        return result.get('data') or {}
-
-    def ready(self):
-        state = self.request('get_status', {})
-        identity = self.request('get_login_info', {})
-        return state.get('online') is True and state.get('good') is True and str(identity.get('user_id')) == BOT
-
-    def send(self, text):
-        return self.request('send_private_msg', {'user_id': int(OWNER), 'auto_escape': True,
-            'message': [{'type': 'text', 'data': {'text': text}}]})
 
 
 def deliver(state, event, quote, config, qq=None):

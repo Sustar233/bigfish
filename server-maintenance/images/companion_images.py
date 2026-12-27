@@ -1,7 +1,7 @@
 """Resolve private drawing references inside the requesting conversation's job store."""
 import re
 from pathlib import Path
-from image_batch import number
+from image_batch import number, order_id, order_rows
 
 TTL = 24 * 3600
 
@@ -18,13 +18,12 @@ def previous(db, bot, prompt, quote, now):
     row = db.execute("""SELECT id,event_key FROM jobs WHERE bot=? AND status='sent'
                         AND updated>=? ORDER BY updated DESC,created DESC LIMIT 1""", (bot, now-window)).fetchone()
     if row:
-        batch = row[1].split('/')[1] if row[1].startswith('\x00batch/') else row[0]
-        rows = db.execute("""SELECT id FROM jobs WHERE bot=? AND (id=? OR instr(event_key,?)=1)
-                             AND status='sent' AND updated>=? ORDER BY updated,created""",
-                          (bot, batch, '\x00batch/'+batch+'/', now-TTL)).fetchall()
         which = re.search(r'第\s*([0-9一二两三四五六七八九十]+)\s*张', prompt)
-        index = number(which[1])-1 if which else len(rows)-1
-        if 0 <= index < len(rows):
+        if not which:
+            return row[0]
+        rows = order_rows(db, bot, order_id(*row))
+        index = number(which[1])-1
+        if 0 <= index < len(rows) and rows[index][1] == 'sent' and rows[index][2] >= now-TTL:
             return rows[index][0]
     raise ValueError('missing_image')
 

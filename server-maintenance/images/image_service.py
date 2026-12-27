@@ -27,6 +27,7 @@ ACCOUNTS = {
 
 
 from role_registry import roles_from, check_binding
+from image_batch import enqueue, order_id, order_rows, progress
 
 
 def load_roles():
@@ -205,7 +206,8 @@ class Service:
             db.close()
 
     def submit(self, bot, event_key, prompt, kind='generate', message_id=None):
-        if bot not in ACCOUNTS or not isinstance(event_key, str) or not 1 <= len(event_key) <= 160:
+        if (bot not in ACCOUNTS or not isinstance(event_key, str) or '\x00' in event_key
+                or not 1 <= len(event_key) <= 160):
             raise ValueError('invalid_request')
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 4000:
             raise ValueError('invalid_prompt')
@@ -216,17 +218,14 @@ class Service:
             raise ValueError('invalid_source')
         jobid = hashlib.sha256((bot + '/' + event_key).encode()).hexdigest()[:16]
         with self.lock, self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             old = db.execute('SELECT id,status FROM jobs WHERE id=?', (jobid,)).fetchone()
             if old:
                 return dict(old) | {'duplicate': True}
-            count = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','generating')").fetchone()[0]
-            if count >= 4:
-                raise ValueError('busy')
             now = time.time()
             if kind == 'previous':
                 from companion_images import previous
                 message_id = previous(db, bot, prompt, message_id, now)
-            from image_batch import enqueue
             batch_size = enqueue(db, jobid, bot, event_key, prompt.strip(), now, kind,
                     str(message_id) if kind in ('edit','previous') else None)
         self.wake.set()
@@ -236,8 +235,28 @@ class Service:
         if bot not in ACCOUNTS:
             raise ValueError('invalid_bot')
         with self.db() as db:
-            row = db.execute('SELECT id,status,error,updated,kind FROM jobs WHERE bot=? ORDER BY created DESC LIMIT 1', (bot,)).fetchone()
-        return dict(row) if row else None
+            row = db.execute('SELECT id,status,error,updated,kind,event_key FROM jobs WHERE bot=? ORDER BY created DESC LIMIT 1', (bot,)).fetchone()
+            if not row:
+                return None
+            job = dict(row)
+            order = order_id(job['id'], job.pop('event_key'))
+            rows = order_rows(db, bot, order)
+            if len(rows) > 1 or job['status'] in ('queued', 'cancelled'):
+                job.update(order_id=order, count=len(rows), progress=progress(rows, order))
+            return job
+
+    def cancel(self, bot, order):
+        if bot not in ACCOUNTS or not isinstance(order, str) or not re.fullmatch('[a-f0-9]{16}', order):
+            raise ValueError('invalid_request')
+        with self.lock, self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            rows = order_rows(db, bot, order)
+            if not rows or order_id(rows[0][0], rows[0][3]) != order:
+                return {'cancelled': 0, 'reply': '本账号找不到这张画单，请用 /生图状态 核对编号。'}
+            keys = [(time.time(), row[0], bot) for row in rows if row[1] == 'queued']
+            db.executemany("UPDATE jobs SET status='cancelled',updated=? WHERE id=? AND bot=? AND status='queued'", keys)
+            return {'cancelled': len(keys), 'reply': (f'已取消 {len(keys)} 张未开始的图。已开始的仍会继续。'
+                    if keys else '这张画单没有尚未开始的图。')}
 
     def mark(self, jobid, status, **fields):
         if set(fields) - {'image_path', 'message_id', 'error', 'inputs_json'}:
@@ -250,8 +269,7 @@ class Service:
     def request(self, bot, action, data):
         _, path, port = ACCOUNTS[bot]
         config = json.loads(Path(path).read_text())
-        if ROLES[bot].handles_owner:
-            check_binding(ROLES[bot], config, bot, OWNER)
+        check_binding(ROLES[bot], config, bot, OWNER)
         request = urllib.request.Request(f'http://127.0.0.1:{port}/{action}',
             data=json.dumps(data).encode(), headers={'Authorization': 'Bearer ' + config['onebot_token'],
             'Content-Type': 'application/json'})
@@ -345,6 +363,7 @@ class Service:
 
     def run_one(self):
         with self.lock, self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             row = db.execute("""SELECT * FROM jobs WHERE status='queued'
                 OR (status='generated' AND updated<?)
                 ORDER BY CASE status WHEN 'queued' THEN 0 ELSE 1 END,created LIMIT 1""",
@@ -446,6 +465,15 @@ def handler(service, token):
 
         def do_POST(self):
             if not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + token):
+                # Closing with a small unread POST body can reset the socket on Windows.
+                # Discard only the bounded body without interpreting it.
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if 0 < length <= 24000:
+                        self.connection.settimeout(1)
+                        self.rfile.read(length)
+                except (OSError, ValueError):
+                    pass
                 self.respond(403, {'error': 'forbidden'})
                 return
             try:
@@ -461,6 +489,8 @@ def handler(service, token):
                         kind=data.get('kind', 'generate'), message_id=data.get('message_id'))
                 elif self.path == '/status':
                     result = {'job': service.latest(data.get('bot'))}
+                elif self.path == '/cancel':
+                    result = service.cancel(data.get('bot'), data.get('order'))
                 else:
                     self.respond(404, {'error': 'not_found'})
                     return

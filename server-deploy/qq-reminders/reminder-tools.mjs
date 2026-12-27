@@ -1,10 +1,12 @@
 import net from 'node:net';
 export function callReminder(args,exec,authorize){
  const origin=authorize(exec);
+ const owner=/^onebot-private-([1-9]\d{4,11})(?:-[A-Za-z0-9_-]+)?$/.exec(origin)?.[1];
+ if(!owner)throw Error('仅限本人QQ私聊');
  return new Promise((resolve,reject)=>{
   const s=net.createConnection('/run/qq-reminders/control.sock');let data='';
   s.setTimeout(10000,()=>s.destroy(Error('提醒服务超时')));
-  s.on('connect',()=>s.write(JSON.stringify({...args,owner:'1000000001',channel:'private',origin,bot:'harness'})+'\n'));
+  s.on('connect',()=>s.write(JSON.stringify({...args,owner,channel:'private',origin,bot:'harness'})+'\n'));
   s.on('error',reject);s.on('data',d=>{data+=d;if(data.length>65536)return s.destroy(Error('提醒结果过大'));if(data.includes('\n')){s.end();try{const r=JSON.parse(data.split('\n')[0]);if(r.ok)resolve(r.result);else reject(Error(r.error));}catch(e){reject(e);}}});
  });
 }

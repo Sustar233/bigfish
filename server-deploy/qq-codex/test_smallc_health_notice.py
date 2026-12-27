@@ -9,6 +9,7 @@ from smallc_health_notice import notify
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(health, 'OWNER', '1000000001'))
         self.enterContext(patch.dict('sys.modules', {'reconnect_push': Mock()}))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -18,11 +19,11 @@ class Tests(unittest.TestCase):
 
     def test_fixed_owner_and_uncertain_send(self):
         api=Mock(return_value={'message_id':123})
-        self.assertEqual(notify(api,False),123)
+        self.assertEqual(notify(api,False,owner=health.OWNER),123)
         args=api.call_args.args
         self.assertEqual(args[0],'harness');self.assertEqual(args[2]['user_id'],1000000001)
         self.assertIn('二维码',args[2]['message'][0]['data']['text'])
-        with self.assertRaises(RuntimeError):notify(Mock(return_value={}),False)
+        with self.assertRaises(RuntimeError):notify(Mock(return_value={}),False,owner=health.OWNER)
     def run_health(self,folder,harness_ready=True,smallc_ready=False):
         def state(label,account):return 'ready' if (harness_ready if label=='harness' else smallc_ready) else 'unavailable'
         with patch.object(health,'ROOT',Path(folder)),patch.object(health,'onebot_health',side_effect=state),patch.object(health,'mail') as mail,patch.object(health,'api',return_value={'message_id':123}) as api,patch.object(health.subprocess,'check_output',return_value=''):

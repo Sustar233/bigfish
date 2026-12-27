@@ -11,7 +11,7 @@ import sqlite3
 import struct
 import threading
 import time
-import urllib.request
+import sys
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -21,15 +21,11 @@ except KeyError:
     TZ = timezone(timedelta(hours=8), 'Asia/Shanghai')
 ROOT = Path('/home/ubuntu/qq-reminders')
 SOCKET = '/run/qq-reminders/control.sock'
-OWNER = '1000000001'
-CONFIGS = {
-    'smallc': ('/home/ubuntu/qq-codex/bridge/.private/config.json', '1000000002', 'http://127.0.0.1:13001'),
-    'harness': ('/home/ubuntu/qq-dsh/napcat-runtime/.private/bridge-config.json', '1000000003', 'http://127.0.0.1:13101'),
-}
+OWNER = None
 
 
 def authorize(r):
-    if str(r.get('owner')) != OWNER or r.get('channel') != 'private':
+    if not OWNER or str(r.get('owner')) != OWNER or r.get('channel') != 'private':
         raise PermissionError('仅本人私聊可设置提醒')
     origin, bot = r.get('origin', ''), r.get('bot')
     valid = (bot == 'smallc' and origin == 'smallc-private-' + OWNER or
@@ -216,24 +212,19 @@ class Store:
 
 
 class OneBot:
-    def request(self, bot, action, data):
-        path, expected, url = CONFIGS[bot]
-        config = json.loads(Path(path).read_text())
-        if str(config.get('owner_qq')) != OWNER or str(config.get('bot_qq')) != expected or config.get('onebot_url') != url:
-            raise PermissionError('账号配置不匹配')
-        request = urllib.request.Request(url+'/'+action, data=json.dumps(data).encode(),
-                                        headers={'Authorization':'Bearer '+config['onebot_token'],'Content-Type':'application/json'})
-        with urllib.request.urlopen(request, timeout=12) as response:
-            result = json.load(response)
-        if result.get('status') != 'ok' or result.get('retcode') != 0:
-            raise RuntimeError('OneBot rejected')
-        return result.get('data', {})
+    def __init__(self, bots):
+        self.bots = bots
+
+    def client(self, bot):
+        from qq_notify import QQ
+        label = {'smallc':'codex', 'harness':'harness'}[bot]
+        return QQ(label, expected=(OWNER, self.bots[label]))
 
     def online(self, bot):
-        return self.request(bot, 'get_status', {}).get('online') is True
+        return self.client(bot).ready()
 
     def send(self, bot, message):
-        result = self.request(bot, 'send_private_msg', {'user_id':int(OWNER), 'message':[{'type':'text','data':{'text':message}}], 'auto_escape':True})
+        result = self.client(bot).send(message)
         if not result.get('message_id'):
             raise RuntimeError('Missing send receipt')
         return result['message_id']
@@ -256,11 +247,15 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 def main():
+    global OWNER
     os.umask(0o077)
+    sys.path.insert(0, '/home/ubuntu/qq-codex/bridge')
+    from qq_notify import identities
+    OWNER, bots = identities()
     (ROOT/'data').mkdir(exist_ok=True,mode=0o700)
     store = Store(ROOT/'data/reminders.sqlite3')
     store.recover(time.time())
-    transport = OneBot()
+    transport = OneBot(bots)
     def worker():
         while True:
             try:

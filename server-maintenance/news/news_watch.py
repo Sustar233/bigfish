@@ -20,11 +20,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, '/home/ubuntu/qq-codex/bridge')
-sys.path.insert(0, '/home/ubuntu/gold-watch')
 from bridge import codex_command
 from usage_meter import run_metered
 from chat_context import public_url
-from gold_watch import QQ
+from qq_notify import QQ
 import news_preferences as interests
 
 ROOT = Path(__file__).resolve().parent
@@ -488,15 +487,40 @@ def quiet(now, config):
     return hour >= config['quiet_start'] or hour < config['quiet_end']
 
 
-def flush(state, config, qq=None, now=None, kind=None):
+CHANNELS = {'tick': ('breaking', 'correction'), 'digest': ('digest',)}
+
+
+def active_channels():
+    """Use the same timers as the home console, including during reconnect."""
+    enabled = set()
+    for channel, unit in (('tick', 'news-watch.timer'), ('digest', 'news-digest.timer')):
+        result = subprocess.run(['systemctl', 'is-active', unit], capture_output=True,
+                                text=True, timeout=5)
+        if result.returncode == 0 and result.stdout.strip() == 'active':
+            enabled.add(channel)
+        elif result.stdout.strip() not in ('inactive', 'failed', 'deactivating'):
+            raise RuntimeError('news_timer_state_unavailable: ' + unit)
+    return enabled
+
+
+def flush(state, config, qq=None, now=None, kind=None, *, channels=None):
     now = time.time() if now is None else now
+    channels = active_channels() if channels is None else channels
+    allowed = [k for channel, kinds in CHANNELS.items() if channel in channels
+               for k in kinds if kind is None or k == kind]
+    if not allowed:
+        return 'paused'
     with state.db:
         state.db.execute("UPDATE outbox SET status='expired',reason='too_old' WHERE status='pending' AND expires<?", (now,))
     if quiet(now, config):
         return 'quiet_hours'
     start = datetime.fromtimestamp(now, TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     used = state.db.execute("SELECT count(*) FROM outbox WHERE kind='breaking' AND status IN ('sent','uncertain','sending') AND coalesce(sent,created)>=?", (start,)).fetchone()[0]
-    rows = state.db.execute("SELECT id,kind,body,created FROM outbox WHERE status='pending' AND not_before<=? AND (? IS NULL OR kind=?) ORDER BY CASE kind WHEN 'correction' THEN 0 WHEN 'breaking' THEN 1 ELSE 2 END,created LIMIT 12", (now,kind,kind)).fetchall()
+    slots = ','.join('?' for _ in allowed)
+    rows = state.db.execute(f"""SELECT id,kind,body,created FROM outbox
+        WHERE status='pending' AND not_before<=? AND kind IN ({slots})
+        ORDER BY CASE kind WHEN 'correction' THEN 0 WHEN 'breaking' THEN 1 ELSE 2 END,
+        created LIMIT 12""", (now, *allowed)).fetchall()
     selected, chars, budget = [], 0, max(0, config['breaking_daily_cap']-used)
     for row in rows:
         if row[1] == 'breaking' and budget == 0:
@@ -571,6 +595,17 @@ def breaking_pool(state, lookback, now=None):
 
 def run(state, config, mode, dry_run=False):
     now = time.time()
+    hour = datetime.fromtimestamp(now, TZ).hour
+    channels = set(CHANNELS) if dry_run else active_channels()
+    if mode not in channels:
+        return {'status': 'paused', 'channel': mode}
+    # A persistent digest timer can fire at boot. Never generate an early edition.
+    if mode == 'digest' and hour < 21:
+        if 'tick' not in channels:
+            return {'status': 'digest_not_due'}
+        mode = 'tick'
+    if mode == 'digest' and quiet(now, config) and not dry_run:
+        return {'status': 'quiet_hours'}
     interests.update({'action':'show'}, ROOT, feedback_path())
     health, collected = {}, []
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -596,7 +631,7 @@ def run(state, config, mode, dry_run=False):
     if not collected and not quakes:
         return {'status': 'no_fresh_sources', 'delivery': flush(state, config)}
     # Either timer may win the 21:00 lock. A quarter-hour tick also catches up a missed digest.
-    if mode == 'tick' and datetime.now(TZ).hour >= 21 and datetime.now(TZ).hour < 23:
+    if mode == 'tick' and 'digest' in channels and 21 <= hour < 23 and not quiet(now, config):
         if not state.db.execute('SELECT 1 FROM outbox WHERE dedup=?', ('digest:'+day(now),)).fetchone():
             mode = 'digest'
     if mode == 'tick':
@@ -606,7 +641,7 @@ def run(state, config, mode, dry_run=False):
             return {'status': 'collected_quiet_hours', 'articles': len(collected),
                     'delivery': flush(state, config), 'pending': state.db.execute("SELECT count(*) FROM outbox WHERE status='pending'").fetchone()[0]}
         # Overnight RSS is retained without spending the next day's editing budget at midnight.
-        lookback = 12 if datetime.fromtimestamp(now, TZ).hour == 8 else 6
+        lookback = 12 if hour == 8 else 6
         pool = breaking_pool(state, lookback, now)
         candidates = [a for a in pool if a['score'] >= 2]
         science = [a for a in candidates if interests.science_milestone(a['title']+' '+a.get('summary',''))]
@@ -682,10 +717,7 @@ def main():
                 from news_recovery import flush_recovery
                 print(json.dumps(flush_recovery(state, config, flush)))
             else:
-                mode = args.mode
-                if mode == 'digest' and datetime.now(TZ).hour < 21:
-                    mode = 'tick'  # a reboot catch-up must not consume today's evening digest
-                print(json.dumps(run(state, config, mode, args.dry_run), ensure_ascii=False), flush=True)
+                print(json.dumps(run(state, config, args.mode, args.dry_run), ensure_ascii=False), flush=True)
             return 0
         finally:
             state.db.close()

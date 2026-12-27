@@ -15,6 +15,9 @@ DEPLOY = Path(__file__).resolve().parent
 BRIDGE = DEPLOY / 'qq-codex'
 MAINTENANCE = DEPLOY.parent / 'server-maintenance'
 MEDIA = DEPLOY.parent / 'server-media'
+SERVICES = (DEPLOY/'qq-reminders', DEPLOY/'home-console', DEPLOY.parent/'gold-monitor',
+            MAINTENANCE/'news', MAINTENANCE/'weather', MAINTENANCE/'images',
+            MAINTENANCE/'standby', MAINTENANCE/'recovery')
 
 
 def guard(event, args):
@@ -29,12 +32,12 @@ def guard(event, args):
 def configure():
     os.environ['USAGE_METER_DISABLED'] = '1'
     sys.addaudithook(guard)
-    sys.path[:0] = [str(path) for path in (BRIDGE, DEPLOY/'owner-ops', MAINTENANCE/'news',
-                                          MAINTENANCE/'usage', MEDIA)]
+    sys.path[:0] = [str(path) for path in (BRIDGE, DEPLOY/'owner-ops', MAINTENANCE/'usage',
+                                          MEDIA, *SERVICES, MAINTENANCE)]
     if os.name == 'nt':
         # The fixtures use isolated temporary directories in one process.
         print('Windows test only: Linux flock is simulated.', flush=True)
-        sys.modules['fcntl'] = SimpleNamespace(LOCK_EX=1, flock=lambda *_: None)
+        sys.modules['fcntl'] = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=lambda *_: None)
     try:
         zoneinfo.ZoneInfo('Asia/Shanghai')
     except ZoneInfoNotFoundError:
@@ -44,24 +47,55 @@ def configure():
                                         if key == 'Asia/Shanghai' else original(key))
 
 
+def integrated_sources(tmp):
+    """Apply the deployed route adapters to disposable sources only."""
+    from install_bridge_patch import patch_source
+    from patch_voice_image import patch_smallc
+    import patch_standby
+
+    def assemble(path, *patches):
+        source = path.read_text(encoding='utf-8')
+        for patch in patches:
+            source = patch(source)
+        compile(source, path.name, 'exec')
+        (tmp/path.name).write_text(source, encoding='utf-8')
+
+    assemble(BRIDGE/'bridge.py', patch_source, patch_smallc, patch_standby.smallc)
+    assemble(BRIDGE/'group_chat.py', patch_standby.group)
+    assemble(BRIDGE/'qq_maintenance.py', patch_standby.maintenance)
+    assemble(BRIDGE/'smallc_health_notice.py', patch_standby.notice)
+    assemble(MAINTENANCE/'images/image_service.py', patch_standby.images)
+    assemble(MAINTENANCE/'images/friend_chat.py', patch_standby.friends)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--media', action='store_true', help='Test the media adapter in a temporary copy')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--media', action='store_true', help='Test the media adapter in a temporary copy')
+    modes.add_argument('--integrated', action='store_true', help='Assemble voice and standby routes in a temporary copy')
+    modes.add_argument('--services', action='store_true', help='Run reminder, console, image, monitor and recovery tests')
     args = parser.parse_args()
     configure()
     with tempfile.TemporaryDirectory() as tmp:
-        if args.media:
+        if args.integrated:
+            integrated_sources(Path(tmp))
+            sys.path.insert(0, tmp)
+            names = ['test_voice_pipeline', 'test_standby_routes']
+        elif args.media:
             from install_bridge_patch import patch_source
             source = patch_source((BRIDGE/'bridge.py').read_text(encoding='utf-8'))
             (Path(tmp)/'bridge.py').write_text(source, encoding='utf-8')
             sys.path.insert(0, tmp)
             names = ['test_qq_media']
+        elif args.services:
+            names = [p.stem for folder in SERVICES for p in sorted(folder.glob('test_*.py'))
+                     if p.stem not in ('test_voice_pipeline', 'test_standby_routes')]
         else:
             names = [p.stem for folder in (BRIDGE, DEPLOY/'owner-ops')
                      for p in sorted(folder.glob('test_*.py'))]
         suite = unittest.defaultTestLoader.loadTestsFromNames(names)
         result = unittest.TextTestRunner().run(suite)
-        return 0 if result.wasSuccessful() else 1
+        return 0 if result.wasSuccessful() and not (args.integrated and result.skipped) else 1
 
 
 if __name__ == '__main__':

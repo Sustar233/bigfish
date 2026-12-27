@@ -176,13 +176,13 @@ class GoldTests(unittest.TestCase):
 
     def test_notification_destination_cannot_be_set_by_quote_content(self):
         with patch.object(Path, 'read_text', return_value=json.dumps({
-            'owner_qq': g.OWNER, 'bot_qq': g.BOT,
+            'owner_qq': '1000000001', 'bot_qq': '1000000002',
             'onebot_url': 'http://127.0.0.1:13001', 'onebot_token': 'test'})):
             qq = g.QQ()
         with patch.object(qq, 'request', return_value={'message_id': 1}) as call:
             qq.send('arbitrary quote text')
         self.assertEqual(call.call_args.args[0], 'send_private_msg')
-        self.assertEqual(call.call_args.args[1]['user_id'], int(g.OWNER))
+        self.assertEqual(call.call_args.args[1]['user_id'], 1000000001)
         text = g.alert_text(quote(809), 'below', CONFIG)
         self.assertIn('官方延时行情', text)
         self.assertIn('810', text)

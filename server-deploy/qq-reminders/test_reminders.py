@@ -2,6 +2,7 @@ from datetime import datetime
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 from reminders import Store, TZ, authorize, next_time
 from reminder_client import parse
 
@@ -18,6 +19,7 @@ class Transport:
 
 class RemindersTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('reminders.OWNER', '1000000001'))
         self.tmp=tempfile.TemporaryDirectory()
         self.store=Store(Path(self.tmp.name)/'test.sqlite3')
         self.now=datetime(2026,11,21,10,0,tzinfo=TZ).timestamp()

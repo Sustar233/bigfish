@@ -28,6 +28,7 @@ def event(key='test-ceasefire', ids=None):
 
 class NewsTests(unittest.TestCase):
     def setUp(self):
+        self.channels = self.enterContext(patch.object(n, 'active_channels', return_value={'tick', 'digest'}))
         clock = patch.object(n.time, 'time', return_value=NOW)
         clock.start()
         self.addCleanup(clock.stop)
@@ -262,13 +263,68 @@ class NewsTests(unittest.TestCase):
         with self.state.db:
             self.state.put('last_digest_error', 'ValueError')
         result = ('test', self.articles, {'ok': True})
-        with patch.object(n, 'collect_feed', return_value=result), \
+        with patch.object(n.time, 'time', return_value=NOW+9*3600), \
+             patch.object(n, 'collect_feed', return_value=result), \
              patch.object(n, 'fetch', return_value=b'{"features":[]}'), \
              patch.object(n, 'call_editor', return_value=n.validate_events([event()], self.articles, 'digest')), \
              patch.object(n, 'flush', return_value='nothing_due'):
             n.run(self.state, CONFIG, 'digest')
         self.assertIsNone(self.state.get('last_digest_error'))
         self.assertEqual(self.state.get('last_digest_result'), 'queued')
+
+    def test_tick_catches_up_only_enabled_digest_before_quiet(self):
+        for minute, channels, expected in (
+            (20*60+59, {'tick', 'digest'}, False),
+            (21*60+15, {'tick'}, False),
+            (21*60+15, {'tick', 'digest'}, True),
+            (23*60, {'tick', 'digest'}, False),
+        ):
+            self.channels.return_value = channels
+            stamp = NOW+(minute-12*60)*60
+            with self.subTest(minute=minute, channels=channels), \
+                 patch.object(n.time, 'time', return_value=stamp), \
+                 patch.object(n, 'collect_feed', return_value=('test', self.articles, {'ok': True})), \
+                 patch.object(n, 'fetch', return_value=b'{"features":[]}'), \
+                 patch.object(n, 'call_editor', return_value=[]) as editor:
+                n.run(self.state, CONFIG, 'tick')
+                self.assertEqual(editor.call_count, int(expected))
+                if expected:
+                    self.assertEqual(editor.call_args.args[-1], 'digest')
+
+    def test_paused_channel_never_collects_or_uses_the_other_channel_at_boot(self):
+        with patch.object(n, 'collect_feed') as collect:
+            for mode in ('tick', 'digest'):
+                self.channels.return_value = set(n.CHANNELS)-{mode}
+                self.assertEqual(n.run(self.state, CONFIG, mode)['status'], 'paused')
+            self.channels.return_value = {'digest'}
+            self.assertEqual(n.run(self.state, CONFIG, 'digest')['status'], 'digest_not_due')
+            collect.assert_not_called()
+
+    def test_reconnect_only_flushes_enabled_kinds_and_keeps_paused_queue(self):
+        from news_recovery import flush_recovery
+        for kind in ('breaking', 'correction', 'digest'):
+            self.state.queue(kind, kind, kind, kind, NOW)
+        def send(state, config, **kw):
+            return n.flush(state, config, self.qq, **kw)
+        self.channels.return_value = {'tick'}
+        self.assertEqual(flush_recovery(self.state, CONFIG, send)['outcomes'], ['paused', 'sent_2'])
+        self.assertNotIn('digest', self.qq.send.call_args.args[0])
+        self.assertEqual(self.state.db.execute("SELECT status FROM outbox WHERE kind='digest'").fetchone()[0], 'pending')
+        self.state.queue('other', 'breaking', 'other', 'other', NOW)
+        self.channels.return_value = {'digest'}
+        self.assertEqual(flush_recovery(self.state, CONFIG, send)['outcomes'], ['sent_1', 'nothing_due'])
+        self.assertEqual(self.qq.send.call_args.args[0], 'digest')
+        self.assertEqual(self.qq.send.call_count, 2)
+
+
+class TimerTests(unittest.TestCase):
+    def test_unknown_timer_state_does_not_enable_dispatch(self):
+        with patch.object(n.subprocess, 'run', side_effect=[
+                Mock(returncode=0, stdout='active\n'), Mock(returncode=3, stdout='inactive\n'),
+                Mock(returncode=1, stdout='')]):
+            self.assertEqual(n.active_channels(), {'tick'})
+            with self.assertRaisesRegex(RuntimeError, 'timer_state'):
+                n.active_channels()
 
 
 if __name__ == '__main__':

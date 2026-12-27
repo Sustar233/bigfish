@@ -2,10 +2,40 @@
 import hashlib
 import re
 import unicodedata
+from collections import Counter
 
 
 NUMBER = r'[0-9]+|[一二两三四五六七八九十百]+|多|几'
 DIGITS = dict(zip('一二三四五六七八九', range(1, 10)), 两=2)
+MAX_ORDERS = 4
+MAX_IMAGES = 32
+
+
+def order_id(ident, event):
+    return event.split('/')[1] if event.startswith('\x00batch/') else ident
+
+
+def order_rows(db, bot, order):
+    """Use the stored batch keys, including older rows. Do not renumber failed images."""
+    keys = [f'\x00batch/{order}/{i}' for i in range(1, MAX_IMAGES)]
+    slots = ','.join('?' for _ in keys)
+    return db.execute(f"""SELECT id,status,updated,event_key FROM jobs
+        WHERE bot=? AND (id=? OR event_key IN ({slots})) ORDER BY created""",
+        (bot, order, *keys)).fetchall()
+
+
+def progress(rows, order):
+    counts = Counter(row[1] for row in rows)
+    sent = counts['sent'] + counts['sent_relayed']
+    parts = [f'画单 {order}', f'已发 {sent}/{len(rows)} 张']
+    for status, label in [('generating','生成中'), ('queued','排队中'), ('generated','待发送'),
+                          ('sending','发送中'), ('uncertain','待核对'), ('failed','失败'),
+                          ('delivery_failed','发送失败'), ('cancelled','已取消')]:
+        if counts[status]:
+            parts.append(f'{label} {counts[status]} 张')
+    if counts['queued']:
+        parts.append(f'取消未开始的图片可发「/取消生图 {order}」')
+    return '，'.join(parts) + '。'
 
 
 def number(value):
@@ -49,7 +79,7 @@ def prompts_for(prompt):
         count = number(match[1])
     if count == 1:
         return [prompt]
-    if not 2 <= count <= 32:
+    if not 2 <= count <= MAX_IMAGES:
         raise ValueError('invalid_prompt')
     return [f'本次只生成整组 {count} 张中的第 {i} 张独立成图。若有顺序或分项，'
             f'只画对应第 {i} 项；共用主题则换一个构图。铺满单幅画面，禁止拼贴、分屏、宫格或展示整组。'
@@ -58,6 +88,10 @@ def prompts_for(prompt):
 
 def enqueue(db, jobid, bot, key, prompt, now, kind, source):
     prompts = prompts_for(prompt)
+    active = db.execute("""SELECT id,event_key FROM jobs WHERE status IN ('queued','generating')
+                           LIMIT ?""", (MAX_IMAGES,)).fetchall()
+    if len(active) + len(prompts) > MAX_IMAGES or len({order_id(*row) for row in active}) >= MAX_ORDERS:
+        raise ValueError('busy')
     for index, description in enumerate(prompts):
         event = key if index == 0 else f'\x00batch/{jobid}/{index}'
         ident = jobid if index == 0 else hashlib.sha256((bot + '/' + event).encode()).hexdigest()[:16]

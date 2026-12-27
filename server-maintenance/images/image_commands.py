@@ -13,6 +13,9 @@ def parse(text, image_count=0):
     text = text.strip()
     if text in ('/生图状态', '生图状态', '/改图状态', '改图状态'):
         return 'status', ''
+    cancel = re.fullmatch(r'/取消生图\s+([a-f0-9]{16})', text)
+    if cancel and not image_count:
+        return 'cancel', cancel[1]
     match = re.match(r'^(?:生图\s*[:：]|/生图(?:\s+|$))([\s\S]*)$', text)
     if match:
         return 'generate', match[1].strip()
@@ -73,10 +76,16 @@ def image_command(text, key, bot=None, image_count=0, message_id=None, quote=Non
     if image_count > 5:
         return '一次最多5张就好，第一张放要改的图，后面放参考图。'
     try:
+        if action == 'cancel':
+            if quote is not None:
+                return None
+            return call('/cancel', {'bot': bot, 'order': prompt})['reply']
         if action == 'status':
             job = call('/status', {'bot': bot}).get('job')
             if not job:
                 return '还没画过呢。想画什么，发“生图：……”给我就行。'
+            if job.get('progress'):
+                return job['progress']
             labels = {'queued': '前面还有图在画，稍等我一下。', 'generating': '还在画，画好就发你。', 'generated': '图已经好了，等QQ连上就发。',
                 'sending': '画好了，正在发给你。', 'sent': '图已经发过去啦。', 'sent_relayed': '图已经补发过去啦。', 'delivery_failed': '图好了，但QQ没传上去，成品还留着。', 'failed': '这次没弄成。', 'uncertain': '刚才没确认发没发到，你先看看聊天里有没有图，我先不重发。'}
             return '[绘图' + job['id'][:6] + '] ' + labels.get(job['status'], job['status'])
@@ -89,7 +98,7 @@ def image_command(text, key, bot=None, image_count=0, message_id=None, quote=Non
         if result.get('duplicate'):
             return '这条我接过了，没再画一遍。'
         if result.get('count', 1) > 1:
-            return f"好，排上了 {result['count']} 张，画好一张发一张。"
+            return f"好，排上了 {result['count']} 张，画好一张发一张。画单 {result['id']}"
         if action == 'edit':
             return '好，改第一张，后面的当参考。' if image_count > 1 else '好，我改改，弄好发你。'
         return '好，我照着参考图画。' if image_count else '好，我画画看。'

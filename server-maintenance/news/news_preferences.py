@@ -1,6 +1,6 @@
 """Durable topic weights and feedback; factual verification is independent."""
 import copy
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone, timedelta
 import json
 import math
@@ -93,7 +93,7 @@ def sync_locked(path, feedback_path):
     prefs = load(path)
     rows = []
     if Path(feedback_path).exists():
-        with sqlite3.connect(Path(feedback_path).resolve().as_uri()+'?mode=ro', uri=True) as db:
+        with closing(sqlite3.connect(Path(feedback_path).resolve().as_uri()+'?mode=ro', uri=True)) as db:
             rows = db.execute('SELECT id,at,event_key,category,rating FROM feedback WHERE id>? ORDER BY id',
                               (prefs['feedback_cursor'],)).fetchall()
     for number, at, key, category, rating in rows:

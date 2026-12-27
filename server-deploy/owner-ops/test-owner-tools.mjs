@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import fs from 'node:fs';
 import {EventEmitter} from 'node:events';
-import {callBroker} from './owner-tools.mjs';
+import {callBroker, ownerIdentity} from './owner-tools.mjs';
 
 const session = {agent:{session:{id:'onebot-private-1000000001'}}};
 
 function connection(t) {
+    t.mock.method(fs, 'readFileSync', () => JSON.stringify({
+        owner_qq:'1000000001', bot_qq:'1000000003', onebot_url:'http://127.0.0.1:13101'
+    }));
     const socket = new EventEmitter();
     socket.write = t.mock.fn();
     socket.destroy = error => {
@@ -16,6 +20,15 @@ function connection(t) {
     t.mock.method(net, 'createConnection', () => socket);
     return socket;
 }
+
+test('refuses incomplete, identical or non-local account settings', t => {
+    const cfg = {owner_qq:'1000000001', bot_qq:'1000000003', onebot_url:'http://127.0.0.1:13101'};
+    const read=t.mock.method(fs, 'readFileSync');
+    for(const change of [{owner_qq:null},{bot_qq:cfg.owner_qq},{onebot_url:'http://example.com'}]){
+        read.mock.mockImplementation(() => JSON.stringify({...cfg,...change}));
+        assert.throws(ownerIdentity, /账号配置/);
+    }
+});
 
 test('decodes split Chinese characters and keeps one complete response', async t => {
     const socket = connection(t);

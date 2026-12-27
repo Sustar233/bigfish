@@ -20,7 +20,7 @@ class BrokerTests(unittest.TestCase):
         self.tasks = root / 'tasks'
         self.tasks.mkdir()
         self.pool = Mock()
-        self.enterContext(patch.multiple(broker, ROOT=root, POOL=self.pool, RUNNING={}))
+        self.enterContext(patch.multiple(broker, ROOT=root, POOL=self.pool, RUNNING={}, OWNER='1000000001'))
         self.spawn = self.enterContext(patch.object(broker.subprocess, 'Popen'))
         self.stop = self.enterContext(patch.object(broker, 'stop'))
         self.origin = 'smallc-private-' + broker.OWNER

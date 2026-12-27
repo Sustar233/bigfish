@@ -1,8 +1,10 @@
-from response_phrases import phrase
 """Private QQ friends: isolated conversations and individual image queues."""
+from contextlib import contextmanager
 import sys
 sys.path.append('/home/ubuntu/qq-codex/bridge')
 from chat_delivery import audio, bubbles
+from onebot_events import events as read_events
+from response_phrases import phrase
 import base64
 import collections
 import json
@@ -64,6 +66,46 @@ def reply(bot_name, deepseek, history, text, folder):
         return out.read_text().strip()
 
 
+class FriendDrawings:
+    """One drawing worker per bot. Only hold the registry lock for local queue operations."""
+    def __init__(self, factory, log):
+        self.factory, self.log = factory, log
+        self.active = {}
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+
+    @contextmanager
+    def queue_for(self, user):
+        with self.lock:
+            if user not in self.active:
+                self.active[user] = self.factory(user)
+            try:
+                yield self.active[user]
+            finally:
+                self.wake.set()
+
+    def work(self, stop):
+        while not stop.is_set():
+            self.wake.wait(2)
+            with self.lock:
+                self.wake.clear()
+                queues = list(self.active.items())
+            for user, img in queues:
+                if stop.is_set():
+                    return
+                try:
+                    # The expensive generation and delivery are never on the chat thread.
+                    advanced = img.run_one()
+                    with self.lock, img.db() as jobs:
+                        pending = jobs.execute("SELECT 1 FROM jobs WHERE status IN ('queued','generated') LIMIT 1").fetchone()
+                        if not pending:
+                            self.active.pop(user, None)
+                        elif advanced:
+                            self.wake.set()
+                except Exception as exc:
+                    self.log('friend_drawing_error', error_type=type(exc).__name__)
+
+
 def start(service, api):
     root = service.private/'friends'
     root.mkdir(mode=0o700,exist_ok=True)
@@ -89,18 +131,18 @@ def start(service, api):
 
     def worker(bot, events):
         histories = {}
-        images = {}
-        def image_queue(user):
-            if user not in images:
-                img = FriendImages(root/bot/user,generator=generate)
-                img.user = user
-                images[user] = img
-            return images[user]
+        def create_queue(user):
+            img = FriendImages(root/bot/user, generator=generate)
+            img.user = user
+            return img
+        drawings = FriendDrawings(create_queue, api.log)
         base = root/bot
         base.mkdir(exist_ok=True,mode=0o700)
         for p in base.iterdir():
             if p.is_dir() and p.name.isdecimal() and (p/'jobs.sqlite3').exists():
-                image_queue(p.name)
+                with drawings.queue_for(p.name):
+                    pass  # Resume durable jobs without resubmitting any requests.
+        threading.Thread(target=drawings.work, args=(service.stopping,), daemon=True).start()
         db = sqlite3.connect(base/'seen.sqlite3')
         db.execute('CREATE TABLE IF NOT EXISTS seen(sender TEXT,mid TEXT,PRIMARY KEY(sender,mid))')
         def send(user, answer):
@@ -141,19 +183,24 @@ def start(service, api):
                         intent=('previous',text)
                     if intent and intent[0] in ('generate','edit','previous'):
                         try:
-                            receipt = image_queue(user).submit(bot,mid,intent[1] or '按原图润色',kind=intent[0],
+                            with drawings.queue_for(user) as img:
+                                receipt = img.submit(bot,mid,intent[1] or '按原图润色',kind=intent[0],
                                                      message_id=mid if photo else quote if intent[0]=="previous" else None)
                             answer=phrase('edit' if intent[0] in ('edit','previous') else 'generate', bot+'/'+user)
                             if receipt.get('count', 1) > 1:
-                                answer=f"排上了 {receipt['count']} 张，画好一张发一张。"
+                                answer=f"排上了 {receipt['count']} 张，画好一张发一张。画单 {receipt['id']}"
                         except ValueError as exc:
                             if str(exc)=='missing_image':
                                 answer='没找到那张图，把原图发我就能接着改。'
                             else:
                                 answer=phrase('busy' if str(exc)=='busy' else 'unavailable', bot+'/'+user)
+                    elif intent and intent[0]=='cancel' and quote is None and not voice:
+                        with drawings.queue_for(user) as img:
+                            answer=img.cancel(bot,intent[1])['reply']
                     elif intent and intent[0]=='status':
-                        job=image_queue(user).latest(bot)
-                        answer='你最近的画单状态是 '+job['status'] if job else '你还没有画单。'
+                        with drawings.queue_for(user) as img:
+                            job=img.latest(bot)
+                        answer=(job.get('progress') or '你最近的画单状态是 '+job['status']) if job else '你还没有画单。'
                     elif photo or not text:
                         answer='我现在能和你聊文字，也能按你的描述画图。你想画什么？'
                     else:
@@ -186,12 +233,6 @@ def start(service, api):
                             service.request(bot,'send_private_msg',{'user_id':int(user),'message':[{'type':'record','data':{'file':'base64://'+base64.b64encode(raw).decode()}}]})
                     else:
                         for piece in bubbles(answer): send(user,piece)
-                for img in list(images.values()):
-                    img.run_one()
-                    with img.db() as jobs:
-                        pending=jobs.execute("SELECT 1 FROM jobs WHERE status IN ('queued','generated') LIMIT 1").fetchone()
-                    if not pending:
-                        images.pop(img.user,None)
             except Exception as exc:
                 api.log('friend_worker_error',error_type=type(exc).__name__)
                 time.sleep(1)
@@ -209,10 +250,9 @@ def start(service, api):
                 token=json.loads(Path(cfg).read_text())['onebot_token']
                 req=urllib.request.Request(f'http://127.0.0.1:{port}/_events',headers={'Authorization':'Bearer '+token})
                 with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=300) as res:
-                    for line in res:
-                        if line.startswith(b'data:'):
-                            event=json.loads(line[5:])
-                            if sender(event,bot,blocked[bot]): events.put(event)
+                    for event in read_events(res, service.stopping, lambda: api.log('friend_invalid_event')):
+                        if sender(event,bot,blocked[bot]):
+                            events.put(event)
             except Exception as exc:
                 reason = type(exc).__name__
             now = time.monotonic()

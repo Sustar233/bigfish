@@ -12,8 +12,9 @@ import sys
 import urllib.request
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, '/home/ubuntu/gold-watch')
-from gold_watch import BOT, QQ
+BRIDGE = Path(__file__).resolve().parents[2]/'server-deploy/qq-codex'
+sys.path.insert(0, str(BRIDGE) if BRIDGE.is_dir() else '/home/ubuntu/qq-codex/bridge')
+from qq_notify import QQ as WeatherQQ
 
 ROOT = Path(__file__).resolve().parent
 TZ = ZoneInfo('Asia/Shanghai')
@@ -200,19 +201,6 @@ class State:
             return self.db.execute(
                 "UPDATE deliveries SET status='expired', updated=? WHERE status='queued' AND day<?",
                 (now.isoformat(), now.date().isoformat())).rowcount
-
-
-class WeatherQQ(QQ):
-    def readiness(self):
-        status = self.request('get_status', {})
-        if status.get('online') is not True:
-            return 'qq_offline'
-        if status.get('good') is not True:
-            return 'qq_degraded'
-        identity = self.request('get_login_info', {})
-        if str(identity.get('user_id')) != BOT:
-            return 'qq_account_mismatch'
-        return 'ready'
 
 
 def send_weather_alert(subject, body):

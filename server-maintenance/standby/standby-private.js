@@ -22,6 +22,8 @@ export async function standbyPrivate(inbound,selfId,deps={}) {
     try{
         const result=await (deps.query??query)(String(inbound.text??''));
         if(result.active===false)return null;
+        // Empty string means the login handler already sent its own response.
+        if(result.active===true&&result.mode==='qq'&&await deps.recover?.())return '';
         if(result.active===true&&typeof result.reply==='string')return result.reply;
         throw Error('invalid_state');
     }catch{return '现在先由大肥鱼值班，功能先不开，等小c回来再说吧。';}

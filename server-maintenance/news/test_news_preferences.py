@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -60,7 +61,7 @@ class PreferencesTests(unittest.TestCase):
     def test_feedback_is_persisted_once_and_changes_topic_weight(self):
         with tempfile.TemporaryDirectory() as td:
             prefs,dbpath = Path(td)/'prefs.json',Path(td)/'feedback.sqlite3'
-            with sqlite3.connect(dbpath) as db:
+            with closing(sqlite3.connect(dbpath)) as db, db:
                 db.execute('CREATE TABLE feedback(id INTEGER PRIMARY KEY,at REAL,event_key TEXT,category TEXT,rating TEXT)')
                 db.execute("INSERT INTO feedback VALUES(1,1,'event-a','全球经济','少推这类')")
                 db.execute("INSERT INTO feedback VALUES(2,1,'event-b','战争安全','不感兴趣')")

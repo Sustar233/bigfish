@@ -63,7 +63,8 @@ text=targets[0].read_text()
 match=re.search(r'^    def command\(self, text, key[^\n]*\):\n',text,re.M)
 if not match:raise RuntimeError('Private command anchor mismatch')
 anchor=match.group(0)
-addition='''        if str(self.config.get('owner_qq')) == '1000000001':
+addition='''        from qq_notify import owner_binding
+        if owner_binding(self.config):
             from owner_client import private_command
             operation_reply = private_command(text, key, self.config['owner_qq'])
             if operation_reply is not None:

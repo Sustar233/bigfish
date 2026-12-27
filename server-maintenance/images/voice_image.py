@@ -13,6 +13,7 @@ def normalize_voice(text):
 def voice_image_command(text, key, bot, image_count=0, message_id=None):
     from image_commands import parse, image_command
     normalized = normalize_voice(text)
-    if not normalized or parse(normalized, image_count) is None:
+    intent = parse(normalized, image_count)
+    if not normalized or intent is None or intent[0] == 'cancel':
         return None
     return image_command(normalized, key, bot, image_count=image_count, message_id=message_id)

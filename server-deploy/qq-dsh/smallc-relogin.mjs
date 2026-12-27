@@ -2,7 +2,13 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {readFile} from 'node:fs/promises';
 const run=promisify(execFile);
-const OWNER='1000000001',BOT='1000000003';
+async function identity(){
+ const cfg=JSON.parse(await readFile('/home/ubuntu/qq-dsh/napcat-runtime/.private/bridge-config.json','utf8'));
+ const owner=String(cfg.owner_qq), bot=String(cfg.bot_qq);
+ if(![owner,bot].every(id=>/^[1-9]\d{4,11}$/.test(id))||owner===bot||
+    cfg.onebot_url!=='http://127.0.0.1:13101')throw Error('account_mismatch');
+ return {owner,bot};
+}
 let busy=false;
 let lastRefresh=0;
 export function loginIntent(input,{recent=lastRefresh>0 && Date.now()-lastRefresh<600000}={}){
@@ -51,13 +57,15 @@ export function loginText(result){
  }
 }
 export async function handleSmallcLogin(inbound,selfId,call,deps={}){
- if(inbound?.kind!=='private'||String(inbound.userId)!==OWNER||String(selfId)!==BOT)return false;
+ if(inbound?.kind!=='private'||inbound.forwardId!=null)return false;
+ const {owner,bot}=await (deps.identity??identity)();
+ if(String(inbound.userId)!==owner||String(selfId)!==bot)return false;
  const text=String(inbound.text??'').trim();
  const now=(deps.now??Date.now)();
  const intent=loginIntent(text,{recent:lastRefresh>0&&now-lastRefresh<10*60*1000});
  if(!intent)return false;
  const send=async(message)=>{
-  const result=await call('send_private_msg',{user_id:Number(OWNER),message,auto_escape:true});
+  const result=await call('send_private_msg',{user_id:Number(owner),message,auto_escape:true});
   if(!result?.message_id)throw Error('send_uncertain');
  };
  if(busy){await send([{type:'text',data:{text:'正在检查小c登录，先等这次结果，别重复刷新。'}}]);return true;}
@@ -83,16 +91,18 @@ export async function handleSmallcLogin(inbound,selfId,call,deps={}){
  }finally{busy=false;}
  return true;
 }
-async function ownerCall(action,data){
+async function ownerCall(action,data,owner,bot){
  const c=JSON.parse(await readFile('/home/ubuntu/qq-dsh/napcat-runtime/.private/bridge-config.json','utf8'));
- if(String(c.owner_qq)!==OWNER||String(c.bot_qq)!==BOT||c.onebot_url!=='http://127.0.0.1:13101')throw Error('account_mismatch');
+ if(String(c.owner_qq)!==owner||String(c.bot_qq)!==bot||c.onebot_url!=='http://127.0.0.1:13101')throw Error('account_mismatch');
  const response=await fetch(c.onebot_url+'/'+action,{method:'POST',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+c.onebot_token,'Content-Type':'application/json'},body:JSON.stringify(data)});
  const r=await response.json();if(!response.ok||r.status!=='ok'||r.retcode!==0)throw Error('send_uncertain');return r.data;
 }
 export function registerSmallcLogin(ctx,defineTool,authorize,deps={}){
  ctx.tools.register(defineTool({name:'smallc_login',description:'本人私聊明确要求帮小c重登、拿新登录码或检查扫码结果时使用。prepare按当前状态取码，verify只查登录。无需用户说固定口令。只处理小c，不能重登肥鱼或其他账号。否定、引用、讨论教程不执行。',parameters:{action:{type:'string',required:true,enum:['prepare','verify']}},output:{schema:{type:'object',additionalProperties:false,properties:{result:{type:'string',required:true}}},render:(_a,v)=>[{type:'text',text:v.result}]},async execute(args,exec){
   authorize(exec);if(!['prepare','verify'].includes(args.action))throw Error('invalid_action');
-  await handleSmallcLogin({kind:'private',userId:OWNER,text:args.action==='prepare'?'重登小c':'检查小c登录'},BOT,deps.call??ownerCall,deps);
+  const {owner,bot}=await (deps.identity??identity)();
+  const call=deps.call??((action,data)=>ownerCall(action,data,owner,bot));
+  if(!await handleSmallcLogin({kind:'private',userId:owner,text:args.action==='prepare'?'重登小c':'检查小c登录'},bot,call,deps))throw Error('account_mismatch');
   return {result:'实际登录检查结果已经直接发给本人。不要重复发送或声称账号已登录，除非检查明确确认。'};
  }}));
  ctx.systemPrompt.section({name:'qq:smallc-natural-login',order:10510,text:'用户不需要记固定口令。本人以自然语言明确请求重新登录小c、获取新登录二维码、检查扫码是否完成时，可调用smallc_login；prepare取码，verify只查状态。可以结合本轮上下文理解同义表达；含糊、否定、引用或可能指另一个账号时先问清楚。二维码由程序直接私聊发送，不让用户读出或粘贴登录凭据。只有实际online并核对身份成功才能说小c已恢复。'});

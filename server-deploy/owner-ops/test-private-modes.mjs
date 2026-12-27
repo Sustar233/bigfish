@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createPrivateRouter} from './private-modes.mjs';
+import {createPrivateRouter as newRouter} from './private-modes.mjs';
+const identity = () => ({owner:'1000000001',bot:'1000000003'});
+const selfId = () => identity().bot;
+const createPrivateRouter = options => newRouter({identity,consumeOffer:async()=>false,...options});
 
 test('owner preferences and smallc use daily handlers before memory, including speech',async()=>{
     const actions=[], replies=[];
@@ -12,7 +15,7 @@ test('owner preferences and smallc use daily handlers before memory, including s
     });
     async function send(text,voice=false){
         const e={kind:'private',userId:'1000000001',text,messageId:'7',media:voice?[{kind:'voice'}]:[],segments:voice?[{type:'record'}]:[]};
-        const handled=await route(e,{call:async()=>({text}),sendToChat:async(_,s)=>replies.push(s)});
+        const handled=await route(e,{selfId,call:async()=>({text}),sendToChat:async(_,s)=>replies.push(s)});
         return [handled,!!e.skipHeartMemory];
     }
     assert.deepEqual(await send('帮我改一下新闻偏好'),[true,false]);
@@ -35,7 +38,7 @@ test('daily login and natural mode changes use separate handlers', async () => {
         broker: async () => {actions.push('broker');return {id:'j',status:'running',result:'ok'};}
     });
     const send = (text, extra={}) => route({kind:'private',userId:'1000000001',messageId:'1',text,...extra},
-        {sendToChat: async () => {}});
+        {selfId,sendToChat: async () => {}});
     for(const text of ['小c掉了？','重新登陆小c','小c的二维码再发一下','用Codex检查日志'])await send(text);
     assert.deepEqual(actions,['verify','prepare','prepare']);
     assert.equal(await send('什么是root模式'),true);
@@ -56,7 +59,7 @@ test('owner work is consumed before chat and memory, chat resumes on topic chang
         broker: async (...args) => { calls.push(args); return {id:'job', status:'running', result:'已提交'}; }
     });
     const send = (text, extra = {}) => route({kind:'private', userId:'1000000001',
-        chatId:'private:1000000001', messageId:'1', text, ...extra}, {sendToChat:async () => {}});
+        chatId:'private:1000000001', messageId:'1', text, ...extra}, {selfId,sendToChat:async () => {}});
     assert.equal(await send('进入root模式', {kind:'group'}), false);
     assert.equal(await send('进入root模式', {userId:'10000000010'}), false);
     assert.equal(await send('进入root模式', {forwardId:'f'}), false);
@@ -90,7 +93,7 @@ test('processes the mode switch, reconnection and another command in order', asy
         broker: async () => assert.fail('unexpected server job')
     });
     const send = (text, extra = {}) => route({kind:'private', userId:'1000000001', messageId:'9', text, ...extra},
-        {sendToChat: async (_, reply) => actions.push(reply)});
+        {selfId,sendToChat: async (_, reply) => actions.push(reply)});
     assert.equal(await send('root模式，然后重连小c'), true);
     assert.match(actions[0], /已进入工作模式/);
     assert.equal(actions[1], 'reconnect');
@@ -103,7 +106,7 @@ test('processes the mode switch, reconnection and another command in order', asy
     assert.equal(await send(drawingWithDetails), true);
     assert.deepEqual(actions.at(-2), [undefined, drawingWithDetails]);
     const reminder = {kind:'private', userId:'1000000001', messageId:'10', text:'重连小c，然后明天提醒我买菜'};
-    assert.equal(await route(reminder, {sendToChat: async () => {}}), false);
+    assert.equal(await route(reminder, {selfId,sendToChat: async () => {}}), false);
     assert.equal(actions.at(-1), 'reconnect');
     assert.equal(reminder.text, '明天提醒我买菜');
     assert.equal(reminder.skipHeartMemory, true);

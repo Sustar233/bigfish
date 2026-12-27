@@ -29,7 +29,8 @@ export async function handleVoiceImageInbound(inbound, selfId, call, dependencie
         .map(segment => segment.data.text).join('').trim() : '';
     const text = normalizeVoice((caption ? caption + '\n' : '') + transcript);
     const count = inbound.media.filter(ref => ref.kind === 'image').length;
-    if (!parseImageCommand(text, count)) return null;
+    const intent = parseImageCommand(text, count);
+    if (!intent || intent.action === 'cancel') return null;
     return (dependencies.dispatch ?? codexImageCommand)(text, `${inbound.time}/${inbound.messageId}`,
         selfId, count, inbound.messageId);
 }

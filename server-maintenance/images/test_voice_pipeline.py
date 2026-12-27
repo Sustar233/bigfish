@@ -20,16 +20,21 @@ class VoicePipelineTests(unittest.TestCase):
             store = bridge.Store(Path(tmp) / 'chat.sqlite3')
             b = bridge.Bridge(config, store)
             b.media = Mock()
+            b.media.settings = {'voice_mode':'off'}
+            b.media.deliver.side_effect = AssertionError('expected a plain text reply')
             b.media.transcribe.return_value = '嗯，小c，我想让你帮我生成一张小猪图片。'
-            b.media.deliver.return_value = []
             b.verify_account = Mock()
             b.send = Mock(side_effect=lambda reply: b.stop.set())
             event = {'post_type': 'message', 'message_type': 'private', 'sub_type': 'friend',
                 'self_id': config['bot_qq'], 'user_id': config['owner_qq'],
                 'message_id': 123, 'time': 1700000000,
                 'message': [{'type': 'record', 'data': {'file': 'fixture'}}]}
+            def strict_log(event, **kwargs):
+                if event == 'reply_failed':
+                    raise
             try:
                 with patch.object(image_commands, 'call', return_value={'id': 'fixture'}) as enqueue, \
+                     patch.object(bridge, 'log', side_effect=strict_log), \
                      patch.object(bridge, 'model_reply', side_effect=AssertionError('unexpected chat model')):
                     self.assertTrue(b.admit(event))
                     self.assertFalse(b.admit(event))

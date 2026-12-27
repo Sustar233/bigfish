@@ -39,21 +39,35 @@ def maintenance(source):
 
 
 def harness(source):
-    source="import { standbyPrivate } from './standby-private.js';\n"+source
-    anchor='        // T1 (PR port): 引用即叫/@全体即叫 开关与唤醒词门。mentionOpts 传给'
-    seam=("        const standbyReply = await standbyPrivate(inbound, this.ctx.selfId());\n"
+    anchor='        if (await routePrivateMode(inbound, this.ctx)) return;'
+    old=("        const standbyReply = await standbyPrivate(inbound, this.ctx.selfId());\n"
         "        if (standbyReply !== null) {\n"
         "            await this.ctx.sendToChat(chatId, standbyReply);\n"
         "            return;\n"
         "        }\n")
+    if 'const standbyReply =' in source:
+        source = once(source, old, '')
+    else:
+        source="import { standbyPrivate } from './standby-private.js';\n"+source
+    seam=("        const standbyReply = await standbyPrivate(inbound, this.ctx.selfId(), {\n"
+          "            recover: () => routePrivateMode.recover(inbound, this.ctx),\n"
+          "        });\n"
+          "        if (standbyReply !== null) {\n"
+          "            if (standbyReply) await this.ctx.sendToChat(chatId, standbyReply);\n"
+          "            return;\n"
+          "        }\n")
     return once(source,anchor,seam+anchor)
 
 
 def group(source):
     anchor="        cmd = text.strip().strip('。！!').lower()\n"
     source=once(source,anchor,"        from standby import group_reception\n"
-        "        if group_reception(self, key, text, ACCOUNTS, OWNER, GROUP):\n"
+        "        if group_reception(self, key, text, ACCOUNTS, OWNER, GROUP, epoch=epoch):\n"
         "            return True\n"+anchor)
+    anchor="        mentions = {v for item in items for v in item[2]}\n"
+    source=once(source,anchor,"        from standby import group_reception\n"
+        "        if group_reception(self, round_id, text, ACCOUNTS, OWNER, GROUP, epoch=epoch):\n"
+        "            return\n"+anchor)
     ast.parse(source);return source
 
 
@@ -73,14 +87,14 @@ def friends(source):
         "                                send(user,standby_reply)\n"
         "                                continue\n"+anchor)
     # The main smallc bridge handles owner model failures; friend histories stay isolated.
-    source=once(source,"                        except Exception:\n                            answer='这会儿回复没接上，稍后再聊。'",
+    source=once(source,"                        except Exception:\n                            answer=phrase('chat_unavailable', bot+'/'+user)",
         "                        except Exception:\n"
         "                            if user==api.OWNER and actor=='smallc':\n"
         "                                from standby import State, reception\n"
         "                                State().failed('generation')\n"
         "                                answer=reception(text,actor,'model')\n"
         "                            else:\n"
-        "                                answer='这会儿回复没接上，稍后再聊。'")
+        "                                answer=phrase('chat_unavailable', bot+'/'+user)")
     source=once(source,"                    if voice:\n                        try: raw=audio(answer[:4000])",
         "                    if voice and not (user==api.OWNER and actor and reply_if_active(text,actor) is not None):\n                        try: raw=audio(answer[:4000])")
     ast.parse(source);return source
@@ -93,7 +107,7 @@ def notice(source):
     source=source[:i]+("    from standby import State\n"
         "    text = ('小c的QQ连回来了，回话能力还在确认，我先继续值班。' if online and State().read().get('model_out') else\n"
         "            '小c回来啦，已经确认QQ恢复在线，可以继续找她聊天了。' if online else\n"
-        "            '小c的QQ暂时掉线啦，大肥鱼在自己这个号替她看着，嘿嘿。陪你聊两句可以，有什么正事等她回来再说吧。')\n")+source[j:]
+        "            '小c的QQ暂时掉线啦，大肥鱼先值班。要帮你重登小c吗？回我“好”就给你取登录二维码。')\n")+source[j:]
     ast.parse(source);return source
 
 
@@ -103,7 +117,9 @@ def images(source):
         "        from standby import image_blocked\n"
         "        if image_blocked(bot, getattr(self, 'user', OWNER)):\n"
         "            raise ValueError('standby_no_new_jobs')\n")
-    source=once(source,"                self.notify(job['bot'], FAILURES[code])",
+    anchor = "                self.notify(job['bot'], phrase(code, str(self.private) + '/' + job['bot'], fallback=FAILURES[code]) + ' [绘图' + job['id'][:6] + ']')"
+    source=once(source,anchor,
         "                from standby import image_failure_message\n"
-        "                self.notify(job['bot'], image_failure_message(job['bot'], getattr(self, 'user', OWNER), code) or FAILURES[code])")
+        "                standby_text = image_failure_message(job['bot'], getattr(self, 'user', OWNER), code)\n"
+        + anchor.replace("phrase(code,", "standby_text or phrase(code,"))
     ast.parse(source);return source
