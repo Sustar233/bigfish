@@ -1,5 +1,4 @@
 """Render the owner's private daily overview from existing local results."""
-from contextlib import closing
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -7,14 +6,11 @@ import re
 import sqlite3
 import sys
 from zoneinfo import ZoneInfo
+from qq_backup import read_db
 
 HOME = Path('/home/ubuntu')
 TZ = ZoneInfo('Asia/Shanghai')
 sys.path.append(str(Path(__file__).resolve().parents[2]/'server-maintenance/images'))
-
-
-def read_db(path):
-    return closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.5))
 
 
 def weather(home, now):

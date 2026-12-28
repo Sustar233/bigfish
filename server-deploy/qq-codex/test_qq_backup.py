@@ -30,6 +30,57 @@ class BackupTests(unittest.TestCase):
         self.enterContext(patch.multiple(maintenance, ROOT=self.root, ACCOUNTS=accounts))
         self.enterContext(patch('builtins.print'))
 
+    def idle_wal(self):
+        path = self.home/'idle.sqlite3'
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.executescript('CREATE TABLE events(id INTEGER); INSERT INTO events VALUES(42);')
+        original = qq_backup._open_readonly
+        def readonly_home(source, timeout):
+            if source == path.resolve():
+                error = sqlite3.OperationalError('cannot create shared memory')
+                error.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+                raise error
+            return original(source, timeout)
+        self.enterContext(patch.object(qq_backup, '_open_readonly', side_effect=readonly_home))
+        return path
+
+    def test_idle_wal_in_read_only_home_uses_private_copy(self):
+        path = self.idle_wal()
+        original = path.read_bytes()
+        with qq_backup.read_db(path) as db:
+            self.assertEqual(db.execute('SELECT id FROM events').fetchone(), (42,))
+            temp = Path(db.execute('PRAGMA database_list').fetchone()[2])
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute('DELETE FROM events')
+        self.assertFalse(temp.exists())
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(Path(str(path)+'-wal').exists())
+        qq_backup.snapshot(path, self.home/'saved.sqlite3')
+        with closing(sqlite3.connect(self.home/'saved.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT id FROM events').fetchone(), (42,))
+
+    def test_unreadable_live_wal_never_falls_back_to_stale_database(self):
+        path = self.idle_wal()
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute('INSERT INTO events VALUES(43)')
+            writer.commit()
+            with self.assertRaisesRegex(sqlite3.OperationalError, 'pending journal'):
+                qq_backup.snapshot(path, self.home/'saved.sqlite3')
+        self.assertFalse((self.home/'saved.sqlite3').exists())
+
+    def test_read_only_copy_rejects_concurrent_checkpoint(self):
+        path = self.idle_wal()
+        copyfile = qq_backup.shutil.copyfile
+        def change(source, target):
+            copyfile(source, target)
+            with closing(sqlite3.connect(source)) as db:
+                db.execute('INSERT INTO events VALUES(43)')
+                db.commit()
+        with patch.object(qq_backup.shutil, 'copyfile', side_effect=change):
+            with self.assertRaisesRegex(sqlite3.OperationalError, 'changed'):
+                qq_backup.snapshot(path, self.home/'saved.sqlite3')
+
     def test_missing_required_archive_is_not_created_or_reported_as_success(self):
         path = self.home/'codex/archive.sqlite3'
         path.unlink()

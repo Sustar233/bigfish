@@ -61,6 +61,8 @@ python -B -X utf8 server-deploy/check_qq.py --all
 
 每天的备份只读取已经归档的数据。大肥鱼会话以最近一次成功归档为准。两个主档案缺失或损坏时停止备份。其他来源缺失写入 `absent`，存在但读取失败写入 `failed`，后者会保留原备份并报错。归档范围及文件名以 [qq_backup.py](qq-codex/qq_backup.py) 为准。
 
+`today.py` 和备份共用 `qq_backup.read_db`。systemd 的只读主目录可能阻止 SQLite 为已关闭的 WAL 库重建辅助文件。优先使用原库只读连接。仅当打开失败、没有非空 WAL 或回滚日志且主文件复制前后未变时，才读取私有临时副本。无法读取仍有日志的库时报告失败，避免遗漏已提交的变更。部署两份文件后，在只读主目录下核对提醒、新闻和金价库。
+
 在受控目录中用已有私钥解密新版备份后，运行 `python -B server-deploy/qq-codex/qq_backup.py /path/to/decrypted.tar.gz`。程序核对文件清单、大小、SHA-256 和 SQLite 完整性，逐库使用临时文件，不覆盖线上库。应另行核对缺失来源、提醒及投递回执。旧版无清单的备份仍按原方式核验。
 
 ## 本地性能抽查

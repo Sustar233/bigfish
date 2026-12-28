@@ -1,5 +1,5 @@
 """Consistent SQLite snapshots and offline validation of a decrypted QQ backup."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -30,13 +30,62 @@ def validate(db):
         raise ValueError('Empty database')
 
 
+def _open_readonly(path, timeout):
+    db = sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=timeout)
+    try:
+        # SQLite may defer opening the shared memory and WAL until the first read.
+        db.execute('PRAGMA schema_version').fetchone()
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def _idle_wal_stamp(path):
+    stat = path.stat()
+    for suffix in ('-wal', '-journal'):
+        try:
+            if path.with_name(path.name + suffix).stat().st_size:
+                raise sqlite3.OperationalError('Cannot copy database with a pending journal')
+        except FileNotFoundError:
+            pass
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@contextmanager
+def read_db(source, timeout=0.5):
+    """Keep committed WAL rows visible even when the service has a read-only home."""
+    path = source.resolve()
+    try:
+        db = _open_readonly(path, timeout)
+    except sqlite3.OperationalError as exc:
+        if (getattr(exc, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY)
+                or not path.is_file()):
+            raise
+        # An idle WAL database may need to create -shm and -wal on its next open.
+        # Give SQLite a private copy only when the main file is stable and complete.
+        with path.open('rb') as f:
+            if f.read(20)[18:20] != b'\x02\x02':
+                raise
+        with tempfile.TemporaryDirectory(prefix='qq-read-') as temp:
+            copy = Path(temp)/'snapshot.sqlite3'
+            before = _idle_wal_stamp(path)
+            shutil.copyfile(path, copy)
+            if before != _idle_wal_stamp(path):
+                raise sqlite3.OperationalError('Database changed during read-only copy') from exc
+            with closing(_open_readonly(copy, timeout)) as db:
+                yield db
+    else:
+        with closing(db):
+            yield db
+
+
 def snapshot(source, target):
-    # mode=ro keeps committed WAL entries visible without creating a missing database.
     deadline = time.monotonic() + 45
     def check_deadline(status, remaining, total):
         if time.monotonic() > deadline:
             raise TimeoutError('SQLite snapshot timeout')
-    with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro', uri=True, timeout=5)) as src, \
+    with read_db(source, timeout=5) as src, \
             closing(sqlite3.connect(target)) as dst:
         src.backup(dst, pages=256, progress=check_deadline)
         dst.execute('PRAGMA journal_mode=DELETE')
