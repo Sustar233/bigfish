@@ -81,6 +81,31 @@ class BackupTests(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.OperationalError, 'changed'):
                 qq_backup.snapshot(path, self.home/'saved.sqlite3')
 
+    def test_multi_chunk_backup_keeps_one_snapshot_during_wal_commit(self):
+        path = self.home/'active.sqlite3'
+        saved = self.home/'saved.sqlite3'
+        writer = self.enterContext(closing(sqlite3.connect(path)))
+        writer.executescript('''PRAGMA page_size=1024;
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE events(id INTEGER, data BLOB);
+            INSERT INTO events VALUES(1, zeroblob(400000));''')
+
+        class Reader(sqlite3.Connection):
+            def backup(self, target, *, pages, progress):
+                def after_chunk(status, remaining, total):
+                    if remaining and writer.total_changes == 1:
+                        writer.execute('INSERT INTO events VALUES(2, NULL)')
+                        writer.commit()
+                    progress(status, remaining, total)
+                super().backup(target, pages=pages, progress=after_chunk)
+
+        with patch.object(qq_backup, '_open_readonly', return_value=sqlite3.connect(
+                path.resolve().as_uri()+'?mode=ro', uri=True, factory=Reader)):
+            qq_backup.snapshot(path, saved)
+        self.assertEqual(writer.execute('SELECT count(*) FROM events').fetchone(), (2,))
+        with closing(sqlite3.connect(saved)) as db:
+            self.assertEqual(db.execute('SELECT id FROM events').fetchall(), [(1,)])
+
     def test_missing_required_archive_is_not_created_or_reported_as_success(self):
         path = self.home/'codex/archive.sqlite3'
         path.unlink()

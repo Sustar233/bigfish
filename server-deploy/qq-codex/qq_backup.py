@@ -87,7 +87,14 @@ def snapshot(source, target):
             raise TimeoutError('SQLite snapshot timeout')
     with read_db(source, timeout=5) as src, \
             closing(sqlite3.connect(target)) as dst:
-        src.backup(dst, pages=256, progress=check_deadline)
+        # Hold one read snapshot across all chunks. Reopening a read-only WAL
+        # between steps can repeatedly reset a multi-page backup to page one.
+        src.execute('BEGIN')
+        try:
+            src.execute('SELECT count(*) FROM sqlite_master').fetchone()
+            src.backup(dst, pages=256, progress=check_deadline)
+        finally:
+            src.rollback()
         dst.execute('PRAGMA journal_mode=DELETE')
         validate(dst)
 
