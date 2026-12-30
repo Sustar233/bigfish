@@ -2,6 +2,8 @@
 
 服务器项目的代码与部署记录。仓库地址：<https://github.com/Sustar233/bigfish>。
 
+Windows本机入口：根目录 `打开小C.cmd` 与 `小C高级验证.cmd` 的依赖和使用前提见 [桌面快捷入口说明](server-maintenance/SMALLC-DESKTOP.md)。底层私密脚本需要各电脑独立配置。
+
 ## QQ 应用发布（2026-12-28）
 
 见 [本次上线记录与待验收项](UPDATES-2026-12-27.md)。`codex/qq-request-reliability` 分支的离线接待、绘图队列、提醒摘要、投递核验、状态检查和备份改动已部署，保留线上已有的个性化逻辑。发布时两个 QQ 接口均不可用，真实消息收发待验收。此版本尚未合并到 `main`。
